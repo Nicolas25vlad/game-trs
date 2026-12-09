@@ -127,6 +127,39 @@ func _run() -> void:
 	var torso_mesh_instance: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/Torso") as MeshInstance3D
 	var torso_material: StandardMaterial3D = torso_mesh_instance.material_override as StandardMaterial3D if torso_mesh_instance != null else null
 	_check(torso_material != null and torso_material.albedo_texture != null, "match players render their selected source kit texture")
+	var sleeve_mesh_instance: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/LeftShoulder/Sleeve") as MeshInstance3D
+	var sleeve_material: StandardMaterial3D = sleeve_mesh_instance.material_override as StandardMaterial3D if sleeve_mesh_instance != null else null
+	_check(sleeve_material != null and sleeve_material.albedo_texture != null, "match sleeves use the selected source kit texture")
+	if sleeve_mesh_instance != null and sleeve_mesh_instance.mesh is ArrayMesh:
+		var sleeve_arrays: Array = (sleeve_mesh_instance.mesh as ArrayMesh).surface_get_arrays(0)
+		var uv_data: Variant = sleeve_arrays[Mesh.ARRAY_TEX_UV]
+		var sleeve_uvs: PackedVector2Array = uv_data if uv_data is PackedVector2Array else PackedVector2Array()
+		_check(not sleeve_uvs.is_empty() and absf(sleeve_uvs[0].y - 320.0 / 512.0) < 0.0001, "sleeve UVs use the source atlas sleeve region")
+	if view.has_method("_source_kit_texture"):
+		var sleeve_image: Image = (view.call("_source_kit_texture", source_kit) as ImageTexture).get_image()
+		_check(sleeve_image.get_pixel(16, 330).a > 0.99, "source kit painter fills both sleeve atlas regions")
+
+	var shorts_mesh_instance: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Shorts") as MeshInstance3D
+	var shorts_material: StandardMaterial3D = shorts_mesh_instance.material_override as StandardMaterial3D if shorts_mesh_instance != null else null
+	_check(shorts_mesh_instance != null and shorts_mesh_instance.mesh is ArrayMesh and shorts_material != null and shorts_material.albedo_texture != null, "match shorts use the source shell geometry and selected kit texture")
+	if shorts_mesh_instance != null and shorts_mesh_instance.mesh is ArrayMesh:
+		var shorts_arrays: Array = (shorts_mesh_instance.mesh as ArrayMesh).surface_get_arrays(0)
+		var shorts_uv_data: Variant = shorts_arrays[Mesh.ARRAY_TEX_UV]
+		var shorts_uvs: PackedVector2Array = shorts_uv_data if shorts_uv_data is PackedVector2Array else PackedVector2Array()
+		_check(not shorts_uvs.is_empty() and absf(shorts_uvs[0].x - 0.5) < 0.0001 and absf(shorts_uvs[0].y - 320.0 / 512.0) < 0.0001, "shorts UVs use the source atlas half-panel region")
+		_check(shorts_uvs.size() > 55 and absf(shorts_uvs[55].x - 0.75) < 0.0001, "shorts back-panel UVs use the right atlas half")
+	var shin_mesh_instance: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/LeftHip/LeftKnee/Shin") as MeshInstance3D
+	var shin_material: StandardMaterial3D = shin_mesh_instance.material_override as StandardMaterial3D if shin_mesh_instance != null else null
+	_check(shin_material != null and shin_material.albedo_texture != null, "match socks use the selected source kit texture")
+	if shin_mesh_instance != null and shin_mesh_instance.mesh is ArrayMesh:
+		var socks_arrays: Array = (shin_mesh_instance.mesh as ArrayMesh).surface_get_arrays(0)
+		var socks_uv_data: Variant = socks_arrays[Mesh.ARRAY_TEX_UV]
+		var socks_uvs: PackedVector2Array = socks_uv_data if socks_uv_data is PackedVector2Array else PackedVector2Array()
+		_check(not socks_uvs.is_empty() and absf(socks_uvs[0].y - 416.0 / 512.0) < 0.0001, "sock UVs use the source atlas sock region")
+	if view.has_method("_source_kit_texture"):
+		var shorts_socks_image: Image = (view.call("_source_kit_texture", source_kit) as ImageTexture).get_image()
+		_check(shorts_socks_image.get_pixel(260, 330).a > 0.99 and shorts_socks_image.get_pixel(16, 436).a > 0.99, "source kit painter fills shorts and sock atlas regions")
+
 
 	print("TRS scene tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)

@@ -306,6 +306,50 @@ func _material(color: Color) -> StandardMaterial3D:
 		materials[key] = material
 	return materials[key]
 
+func _source_kit_shorts_pixel(kit: Dictionary, x: int, y: int) -> Color:
+	var shorts_color: Color = _color(kit.get("shortsColor", kit.get("secondary", "#ffffff")), Color.WHITE)
+	var detail_color: Color = _color(kit.get("shortsColor2", kit.get("primary", "#ffffff")), Color.WHITE)
+	var pattern: String = str(kit.get("shortsPattern", "side"))
+	var color: Color = shorts_color
+	match pattern:
+		"side":
+			if x < 10 or x >= 118 and x < 138 or x >= 246:
+				color = detail_color
+		"stripe":
+			if x >= 58 and x < 70 or x >= 186 and x < 198:
+				color = detail_color
+		"hoop":
+			if y >= 106 and y < 120:
+				color = detail_color
+		"split":
+			if x >= 64 and x < 128 or x >= 192 and x < 256:
+				color = detail_color
+	if y < 7:
+		color = color.lerp(Color.BLACK, 0.2)
+	return color
+
+func _source_kit_socks_pixel(kit: Dictionary, x: int, y: int) -> Color:
+	var socks_color: Color = _color(kit.get("socksColor", kit.get("primary", "#ffffff")), Color.WHITE)
+	var detail_color: Color = _color(kit.get("socksColor2", kit.get("secondary", "#ffffff")), Color.WHITE)
+	var pattern: String = str(kit.get("socksPattern", "top"))
+	var color: Color = socks_color
+	match pattern:
+		"top":
+			if y < 18:
+				color = detail_color
+		"hoops":
+			if y % 20 < 10:
+				color = detail_color
+		"band":
+			if y >= 28 and y < 45:
+				color = detail_color
+		"split":
+			if x >= 128:
+				color = detail_color
+	if y % 4 == 0:
+		color = color.lerp(Color.WHITE, 0.1)
+	return color
+
 func _source_kit_texture(kit: Dictionary) -> ImageTexture:
 	var cache_key: String = JSON.stringify(kit, "", true)
 	if kit_textures.has(cache_key):
@@ -316,6 +360,17 @@ func _source_kit_texture(kit: Dictionary) -> ImageTexture:
 		for y in 320:
 			for x in 256:
 				image.set_pixel(panel * 256 + x, y, _source_kit_pixel(kit, x, y, panel == 1))
+	for y in 96:
+		for x in 128:
+			var sleeve_pixel: Color = _source_kit_sleeve_pixel(kit, x, y)
+			image.set_pixel(x, 320 + y, sleeve_pixel)
+			image.set_pixel(x + 128, 320 + y, sleeve_pixel)
+	for y in 128:
+		for x in 256:
+			image.set_pixel(256 + x, 320 + y, _source_kit_shorts_pixel(kit, x, y))
+	for y in 96:
+		for x in 256:
+			image.set_pixel(x, 416 + y, _source_kit_socks_pixel(kit, x, y))
 	var texture := ImageTexture.create_from_image(image)
 	kit_textures[cache_key] = texture
 	return texture
@@ -332,16 +387,7 @@ func _source_kit_material(kit: Dictionary) -> StandardMaterial3D:
 	kit_materials[cache_key] = material
 	return material
 
-func _source_kit_pixel(kit: Dictionary, x: int, y: int, mirror: bool) -> Color:
-	var width := 256.0
-	var height := 320.0
-	var px := float(x) + 0.5
-	var py := float(y) + 0.5
-	var primary: Color = _color(kit.get("primary", "#ffffff"), Color.WHITE)
-	var secondary: Color = _color(kit.get("secondary", "#ffffff"), Color.WHITE)
-	var accent: Color = _color(kit.get("accent", "#ffffff"), Color.WHITE)
-	var pattern: String = str(kit.get("pattern", "plain"))
-	var size: float = clampf(float(kit.get("patternSize", 15.0)), 4.0, 40.0)
+func _source_kit_pattern_color(pattern: String, primary: Color, secondary: Color, accent: Color, size: float, px: float, py: float, width: float, height: float, mirror: bool) -> Color:
 	var color: Color = primary
 	match pattern:
 		"stripes":
@@ -409,6 +455,46 @@ func _source_kit_pixel(kit: Dictionary, x: int, y: int, mirror: bool) -> Color:
 			var wave_y: float = wave_row * size * 2.2 - size + sin(px / width * PI * 3.0) * size * 0.6
 			if absf(py - wave_y) <= size * 0.35:
 				color = secondary
+	return color
+
+func _source_kit_sleeve_pixel(kit: Dictionary, x: int, y: int) -> Color:
+	var primary: Color = _color(kit.get("primary", "#ffffff"), Color.WHITE)
+	var secondary: Color = _color(kit.get("secondary", "#ffffff"), Color.WHITE)
+	var accent: Color = _color(kit.get("accent", "#ffffff"), Color.WHITE)
+	var pattern: String = str(kit.get("pattern", "plain"))
+	var sleeve_color: String = str(kit.get("sleeveColor", "main"))
+	var color: Color = secondary if sleeve_color == "secondary" else accent if sleeve_color == "accent" else primary
+	if sleeve_color == "main" and pattern != "plain":
+		var size_value: float = float(kit.get("patternSize", 15.0))
+		var size: float = clampf(size_value if size_value else 15.0, 4.0, 40.0)
+		var pattern_pixel: Color = _source_kit_pattern_color(pattern, primary, secondary, accent, size, float(x) + 0.5, float(y) + 0.5, 128.0, 96.0 * 2.4, false)
+		if y % 3 == 0:
+			pattern_pixel = pattern_pixel.lerp(Color.WHITE, 0.06)
+		color = color.lerp(pattern_pixel, 0.85)
+	var py: float = float(y) + 0.5
+	var sleeve_detail: String = str(kit.get("sleeveDetail", "none"))
+	if sleeve_detail == "stripe" and (py >= 96.0 * 0.62 and py < 96.0 * 0.62 + 6.0 or py >= 96.0 * 0.74 and py < 96.0 * 0.74 + 6.0):
+		color = accent
+	elif sleeve_detail == "band" and py >= 96.0 * 0.55 and py < 96.0 * 0.73:
+		color = accent
+	elif sleeve_detail == "tip" and py >= 96.0 * 0.8:
+		color = secondary
+	if kit.get("cuffs", true) and y >= 87:
+		color = accent
+	return color
+
+func _source_kit_pixel(kit: Dictionary, x: int, y: int, mirror: bool) -> Color:
+	var width := 256.0
+	var height := 320.0
+	var px := float(x) + 0.5
+	var py := float(y) + 0.5
+	var primary: Color = _color(kit.get("primary", "#ffffff"), Color.WHITE)
+	var secondary: Color = _color(kit.get("secondary", "#ffffff"), Color.WHITE)
+	var accent: Color = _color(kit.get("accent", "#ffffff"), Color.WHITE)
+	var pattern: String = str(kit.get("pattern", "plain"))
+	var size_value: float = float(kit.get("patternSize", 15.0))
+	var size: float = clampf(size_value if size_value else 15.0, 4.0, 40.0)
+	var color: Color = _source_kit_pattern_color(pattern, primary, secondary, accent, size, px, py, width, height, mirror)
 	var sides: String = str(kit.get("sides", "none"))
 	if sides == "panel" and (px < 22.0 or px >= width - 22.0):
 		color = secondary
@@ -588,8 +674,9 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 	chest.name = "Chest"
 	chest.position = Vector3(0, 0.08, 0)
 	model.add_child(chest)
-	_add_mesh_material(chest, "Torso", _torso_mesh(shape), Vector3.ZERO, Vector3.ONE, _source_kit_material(kit))
-	_add_ellipsoid(model, "Shorts", Vector3(0, -0.02, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), shorts)
+	var kit_material: StandardMaterial3D = _source_kit_material(kit)
+	_add_mesh_material(chest, "Torso", _torso_mesh(shape), Vector3.ZERO, Vector3.ONE, kit_material)
+	_add_mesh_material(model, "Shorts", _shorts_mesh(), Vector3(0, -0.17, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), kit_material)
 	if belly > 0.0:
 		_add_ellipsoid(chest, "Belly", Vector3(0, p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1.0 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
 	var neck_base: float = float(p["torso"]) * 0.96
@@ -619,7 +706,9 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 		shoulder.name = side_name + "Shoulder"
 		shoulder.position = Vector3(side * p["TW"] * 0.47, shoulder_y, 0)
 		chest.add_child(shoulder)
-		_add_mesh(shoulder, "Sleeve", limb_mesh, Vector3.ZERO, Vector3(p["rUA"] * 2.45, p["UA"] * 0.56, p["rUA"] * 2.45), shirt)
+		var sleeve_uv_x: float = 0.0 if is_left else 128.0 / 512.0
+		var sleeve_uv := Rect2(sleeve_uv_x, 320.0 / 512.0, 128.0 / 512.0, 96.0 / 512.0)
+		_add_mesh_material(shoulder, "Sleeve", _limb_mesh(0.74, sleeve_uv), Vector3.ZERO, Vector3(p["rUA"] * 2.45, p["UA"] * 0.56, p["rUA"] * 2.45), kit_material)
 		_add_mesh(shoulder, "UpperArm", limb_mesh, Vector3(0, -p["UA"] * 0.3, 0), Vector3(p["rUA"] * 2.0, p["UA"] * 0.72, p["rUA"] * 2.0), skin)
 		var elbow := Node3D.new()
 		elbow.name = side_name + "Elbow"
@@ -639,7 +728,7 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 		hip.add_child(knee)
 		_add_ellipsoid(knee, "KneeMesh", Vector3(0, 0, 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
 		_add_mesh(knee, "LowerLeg", limb_mesh, Vector3(0, 0.02, 0), Vector3(p["rS"] * 2.0, p["SL"] * 0.28, p["rS"] * 2.0), skin)
-		_add_mesh(knee, "Shin", limb_mesh, Vector3(0, -p["SL"] * 0.15, 0), Vector3(p["rS"] * 2.25, p["SL"] * 0.86, p["rS"] * 2.1), socks)
+		_add_mesh_material(knee, "Shin", _limb_mesh(0.74, Rect2(0.0, 416.0 / 512.0, 256.0 / 512.0, 96.0 / 512.0)), Vector3(0, -p["SL"] * 0.15, 0), Vector3(p["rS"] * 2.25, p["SL"] * 0.86, p["rS"] * 2.1), kit_material)
 		var ankle := Node3D.new()
 		ankle.name = side_name + "Ankle"
 		ankle.position.y = -p["SL"]
@@ -1059,6 +1148,43 @@ func _source_cone_mesh() -> Mesh:
 		surface.add_index(d)
 	return surface.commit()
 
+func _shorts_mesh() -> Mesh:
+	var cache_key := "source_shorts"
+	if visual_meshes.has(cache_key):
+		return visual_meshes[cache_key]
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for half in range(2):
+		var base: int = half * 55
+		for row in 5:
+			var v: float = float(row) / 4.0
+			var y: float = 1.0 - v
+			var width: float = 0.5 + 0.04 * v
+			var depth: float = 0.36 + 0.02 * v
+			for column in 11:
+				var u: float = float(column) / 10.0
+				var theta: float = -u * PI if half == 1 else PI - u * PI
+				var cx: float = cos(theta)
+				var sz: float = sin(theta)
+				surface.set_uv(Vector2(0.5 + (0.25 if half == 1 else 0.0) + u * 0.25, 320.0 / 512.0 + v * (128.0 / 512.0)))
+				surface.set_normal(Vector3(cx / width, 0, sz / depth).normalized())
+				surface.add_vertex(Vector3(cx * width, y, sz * depth))
+		for row in 4:
+			for column in 10:
+				var a: int = base + row * 11 + column
+				var b: int = a + 1
+				var c: int = a + 11
+				var d: int = c + 1
+				surface.add_index(a)
+				surface.add_index(c)
+				surface.add_index(b)
+				surface.add_index(b)
+				surface.add_index(c)
+				surface.add_index(d)
+	var mesh := surface.commit()
+	visual_meshes[cache_key] = mesh
+	return mesh
+
 func _torso_mesh(shape: String) -> Mesh:
 	var cache_key := "torso:" + shape
 	if visual_meshes.has(cache_key):
@@ -1180,8 +1306,8 @@ func _head_mesh(shape: String) -> Mesh:
 	visual_meshes[cache_key] = mesh
 	return mesh
 
-func _limb_mesh(taper: float) -> Mesh:
-	var cache_key := "limb:" + str(taper)
+func _limb_mesh(taper: float, uv_region: Rect2 = Rect2(0, 0, 1, 1)) -> Mesh:
+	var cache_key := "limb:" + str(taper) + ":" + str(uv_region)
 	if visual_meshes.has(cache_key):
 		return visual_meshes[cache_key]
 	var surface := SurfaceTool.new()
@@ -1205,7 +1331,9 @@ func _limb_mesh(taper: float) -> Mesh:
 			y = -0.12 - t * 0.76
 			radius = 0.5 * (1.0 + (taper - 1.0) * t) * (1.0 + sin(t * PI) * 0.06)
 		for column in range(13):
-			var theta := float(column) / 12.0 * TAU
+			var u := float(column) / 12.0
+			surface.set_uv(uv_region.position + Vector2(u, float(row) / 12.0) * uv_region.size)
+			var theta := u * TAU
 			var cx := cos(theta)
 			var sz := sin(theta)
 			var normal := Vector3(cx * (1.0 - absf(normal_y)), normal_y, sz * (1.0 - absf(normal_y))).normalized()
