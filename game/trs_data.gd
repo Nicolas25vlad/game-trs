@@ -15,6 +15,17 @@ const GROUP_OF := {
 	"VOL": "DM", "MC": "CM", "MEI": "AM", "PD": "W", "PE": "W",
 	"MD": "W", "ME": "W", "ATA": "ST", "SA": "ST"
 }
+const FORMATIONS := {
+	"4-3-3": [["GOL", -50.0, 0.0], ["LD", -32.0, 21.0], ["ZAG", -38.0, 7.0], ["ZAG", -38.0, -7.0], ["LE", -32.0, -21.0], ["VOL", -25.0, 0.0], ["MC", -15.0, 11.0], ["MEI", -11.0, -10.0], ["PD", 1.0, 23.0], ["ATA", 5.0, 0.0], ["PE", 1.0, -23.0]],
+	"4-4-2": [["GOL", -50.0, 0.0], ["LD", -32.0, 21.0], ["ZAG", -38.0, 7.0], ["ZAG", -38.0, -7.0], ["LE", -32.0, -21.0], ["VOL", -21.0, 6.0], ["MC", -21.0, -6.0], ["SA", 2.0, -6.0], ["MD", -13.0, 22.0], ["ATA", 3.0, 6.0], ["ME", -13.0, -22.0]],
+	"4-2-3-1": [["GOL", -50.0, 0.0], ["LD", -32.0, 21.0], ["ZAG", -38.0, 7.0], ["ZAG", -38.0, -7.0], ["LE", -32.0, -21.0], ["VOL", -23.0, 6.0], ["VOL", -23.0, -6.0], ["MEI", -7.0, 0.0], ["PD", -3.0, 21.0], ["ATA", 7.0, 0.0], ["PE", -3.0, -21.0]],
+	"3-5-2": [["GOL", -50.0, 0.0], ["ZAG", -36.0, 13.0], ["ZAG", -39.0, 0.0], ["ZAG", -36.0, -13.0], ["ALA-E", -17.0, -26.0], ["VOL", -25.0, 0.0], ["MC", -14.0, 11.0], ["MEI", -12.0, -9.0], ["ALA-D", -17.0, 26.0], ["ATA", 4.0, 5.0], ["SA", 3.0, -6.0]],
+	"5-3-2": [["GOL", -50.0, 0.0], ["ALA-D", -29.0, 25.0], ["ZAG", -38.0, 10.0], ["ZAG", -40.0, 0.0], ["ZAG", -38.0, -10.0], ["VOL", -23.0, 0.0], ["MC", -17.0, 12.0], ["MC", -17.0, -12.0], ["ALA-E", -29.0, -25.0], ["ATA", 2.0, 5.0], ["SA", 1.0, -6.0]]
+}
+const TACTIC_DEFAULT: Dictionary = {
+	"formation": "4-3-3", "mentality": "balanced", "pressing": "mid", "marking": "zonal",
+	"width": "normal", "tempo": "normal", "style": "balanced"
+}
 const WEIGHTS := {
 	"GK": {"gkReflexes": 0.26, "gkPositioning": 0.24, "gkPenalties": 0.08, "gkKicking": 0.10, "jumping": 0.08, "agility": 0.10, "composure": 0.08, "balance": 0.06},
 	"CB": {"marking": 0.18, "tackling": 0.18, "positioning": 0.14, "heading": 0.14, "strength": 0.12, "jumping": 0.06, "pace": 0.06, "passing": 0.06, "composure": 0.06},
@@ -163,6 +174,35 @@ func load_catalog(path: String = "res://data/catalog_br_2026.json") -> Dictionar
 
 func group_of(position: String) -> String:
 	return GROUP_OF.get(position, "CM")
+func formation_slots(formation: String, game_formations: Dictionary = {}) -> Array[Dictionary]:
+	var definitions: Array = FORMATIONS.get(formation, game_formations.get(formation, FORMATIONS["4-3-3"]))
+	var slots: Array[Dictionary] = []
+	for slot: Array in definitions:
+		slots.append({"pos": slot[0], "x": slot[1], "z": slot[2], "group": group_of(slot[0])})
+	return slots
+
+func matchday_bench(bench: Array[Dictionary]) -> Array[Dictionary]:
+	var available: Array[Dictionary] = []
+	for player: Dictionary in bench:
+		if not player.get("placeholder", false):
+			available.append(player)
+	available = _stable_rating_sort(available)
+	var goalkeeper_index := -1
+	for index in range(available.size()):
+		if group_of(str(available[index].get("position", ""))) == "GK":
+			goalkeeper_index = index
+			break
+	var output: Array[Dictionary] = []
+	if goalkeeper_index >= 0:
+		output.append(available[goalkeeper_index])
+	for index in range(available.size()):
+		if index == goalkeeper_index:
+			continue
+		if output.size() >= 12:
+			break
+		output.append(available[index])
+	return output
+
 
 func compute_overall(attributes: Dictionary, position: String) -> int:
 	var weights: Dictionary = WEIGHTS[group_of(position)]

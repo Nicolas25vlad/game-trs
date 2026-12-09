@@ -56,6 +56,17 @@ func _initialize() -> void:
 				"gkPositioning": 76, "gkPenalties": 73, "gkKicking": 74
 			}, "seeded goalkeeper attributes match source")
 
+	var pro_slots: Array[Dictionary] = data.formation_slots("4-3-3")
+	_check(pro_slots.size() == 11 and pro_slots[0].get("x") == -50.0, "field formation slots match source")
+	var small_slots: Array[Dictionary] = data.formation_slots("1-2-1", {
+		"1-2-1": [["GOL", -18.3, 0.0], ["FIX", -11.0, 0.0], ["ALD", -4.5, 6.4], ["ALE", -4.5, -6.4], ["PIV", 4.5, 0.0]]
+	})
+	_check(small_slots.size() == 5 and small_slots[4].get("pos") == "PIV", "Germinare formation slots match source")
+	if not club.is_empty():
+		var match_bench: Array[Dictionary] = data.matchday_bench(club.get("bench", []))
+		_check(match_bench.size() == 12, "matchday substitutes are limited to source rule")
+		_check(data.group_of(match_bench[0].get("position", "")) == "GK", "matchday bench retains a goalkeeper")
+
 	print("TRS catalog tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 
