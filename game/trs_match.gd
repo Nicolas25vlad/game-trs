@@ -75,6 +75,7 @@ var ref: Dictionary
 var ars: Array[Dictionary] = []
 var intended: Variant = null
 var goalLock := 0.0
+var wall: Variant = null
 var lastGoal: Variant = null
 var endReason: Variant = null
 var done := false
@@ -1527,3 +1528,122 @@ func place_ball(restart_info: Dictionary) -> void:
 		ball["x"] = 0.0
 		ball["z"] = 0.0
 	ball["frozen"] = true
+
+func take_restart(options: Dictionary) -> bool:
+	if restart == null or not restart["ready"]:
+		return false
+	var restart_info: Dictionary = restart
+	var taker: Dictionary = restart_info["taker"]
+	ball["frozen"] = false
+	phase = "play"
+	restart = null
+	for player: Dictionary in all_players():
+		player["ai"]["setTarget"] = null
+		player["ai"]["face"] = null
+	if restart_info["type"] == "penalty":
+		ball["x"] = restart_info["x"]
+		ball["z"] = 0.0
+		ball["y"] = BALL_RADIUS
+		penalty_kick(taker, options)
+		return true
+	var succeeded: bool
+	if restart_info["type"] == "throw" and not kickIn:
+		ball["x"] = restart_info["x"]
+		ball["z"] = signf(restart_info["z"]) * (P["W"] - 0.02)
+		ball["y"] = 2.0
+		var throw_options: Dictionary = options.duplicate()
+		throw_options["kind"] = "lob" if options.get("long", false) else "ground"
+		throw_options["throwIn"] = true
+		throw_options["long"] = options.get("long", false)
+		throw_options["set"] = "throw"
+		succeeded = pass_ball(taker, throw_options)
+	else:
+		ball["owner"] = null
+		var set_piece: String = "corner" if restart_info["type"] == "corner" else "goalkick" if restart_info["type"] == "goalkick" else restart_info["type"]
+		if options.get("kind") == "shot" and restart_info["type"] == "freekick":
+			ball["owner"] = taker
+			var shot_options: Dictionary = options.duplicate()
+			shot_options["set"] = true
+			shot_options["kind"] = "placed" if options.get("placed", false) else "shot"
+			succeeded = shoot_ball(taker, shot_options)
+			if succeeded:
+				taker["act"] = {"clip": "freekick", "t0": time, "t1": time + 0.9, "p": {}}
+		elif options.get("kind") == "dribble":
+			ball["owner"] = taker
+			succeeded = true
+		else:
+			ball["owner"] = taker
+			var pass_options: Dictionary = options.duplicate()
+			pass_options["set"] = set_piece
+			succeeded = pass_ball(taker, pass_options)
+	var current_period: Variant = period()
+	if restart_info["type"] == "kickoff" and current_period != null and clock <= current_period["start"] + 0.1:
+		fx_add("whistle")
+	if restart_info["type"] == "freekick" and restart_info.get("indirect", false):
+		taker["ifkTouch"] = true
+	wall = null
+	return succeeded
+
+func penalty_kick(taker: Dictionary, options: Dictionary) -> void:
+	var team_index: int = taker["team"]
+	var goal_position: float = goal_x(team_index)
+	var goal_direction := signf(goal_position)
+	ball["owner"] = taker
+	var direction_z := float(options.get("dirz", 0.0))
+	var direction_x := float(options.get("dirx", 0.0))
+	var side: float
+	if direction_z != 0.0:
+		side = signf(direction_z) * (1.0 if absf(direction_z) > 0.3 else 0.4)
+	else:
+		side = (-1.0 if random_value() < 0.5 else 1.0) * (0.2 if random_value() < 0.2 else 1.0)
+	var power_value: Variant = options.get("power", 0.65)
+	var power := clampf(float(power_value), 0.0, 1.0)
+	var height := 0.3 + (0.6 if direction_z == 0.0 and direction_x != 0.0 else 0.0) + power * 0.5
+	height = clampf(height, 0.15, 1.4)
+	var finishing := (float(taker["a"]["finishing"]) + float(taker["a"]["composure"])) * 0.5
+	var error := (1.0 - finishing) * 0.075 + 0.012 + ((power - 0.85) * 0.45 if power > 0.85 else 0.0)
+	var target_z: float = side * (float(P["goalHalfW"]) - 0.55) + gaussian_value() * error * 11.0
+	var target_y := height + gaussian_value() * error * 6.0 + maxf(0.0, power - 0.9) * 2.2
+	var distance := Vector2(goal_position - ball["x"], target_z - ball["z"]).length()
+	var speed := 17.0 + power * 10.0
+	var flight_time := distance / speed
+	ball["owner"] = null
+	ball["vx"] = (goal_position - ball["x"]) / flight_time
+	ball["vz"] = (target_z - ball["z"]) / flight_time
+	ball["vy"] = (target_y - ball["y"]) / flight_time + GRAVITY * flight_time * 0.5
+	set_last(taker)
+	ball["lastKick"] = {"by": taker["id"], "team": team_index, "t": time, "kind": "shot", "shot": true, "penalty": true, "xg": 0.76}
+	stats[team_index]["shots"] += 1
+	taker["st"]["shots"] += 1
+	stats[team_index]["xg"] += 0.76
+	taker["act"] = {"clip": "penalty_kick", "t0": time, "t1": time + 0.8, "p": {}}
+	taker["touchCool"] = time + 0.5
+	fx_add("kick", {"power": 0.9, "shot": true})
+	var keeper: Variant = goalkeeper(opponent(team_index))
+	if keeper != null:
+		var dive: float
+		var controller: Variant = human(str(keeper["human"])) if keeper["human"] != null else null
+		if controller != null:
+			var command: Dictionary = controller["cmd"]
+			dive = signf(command["mz"]) if absf(command["mz"]) > 0.3 else -signf(command["mx"]) * goal_direction if absf(command["mx"]) > 0.3 else 0.0
+		else:
+			var guess_chance := 0.42 + float(keeper["a"]["gkPenalties"]) * 0.28
+			if random_value() < guess_chance:
+				dive = signf(target_z)
+			else:
+				dive = (-1.0 if random_value() < 0.5 else 1.0) * (0.0 if random_value() < 0.18 else 1.0)
+		var reach := 0.9 if dive == 0.0 else 2.6
+		var hit := absf(target_z) < 0.95 and target_y < 1.9 if dive == 0.0 else signf(target_z) == dive and absf(target_z) < reach + 0.35 and target_y < 2.2
+		var save_probability := 0.0
+		if hit:
+			save_probability = clampf(0.5 + float(keeper["a"]["gkPenalties"]) * 0.35 + float(keeper["a"]["gkReflexes"]) * 0.15 - power * 0.25 - (0.22 if absf(target_z) > P["goalHalfW"] - 0.6 else 0.0), 0.05, 0.88)
+		keeper["act"] = {"clip": "gk_ready" if dive == 0.0 else "gk_dive", "t0": time + 0.08, "t1": time + 1.3, "p": {"side": dive * -goal_direction, "height": target_y}}
+		keeper["lock"] = time + 1.0
+		if dive != 0.0:
+			keeper["ai"]["penDive"] = {"side": dive, "t": time}
+			keeper["vz"] = dive * minf(6.0, 2.4 / maxf(0.25, flight_time))
+			keeper["vx"] = 0.0
+		plan_save(keeper, random_value() < save_probability, flight_time * 0.92, dive * (reach * 0.8))
+	event("penalty_kick", {"team": team_index, "pid": taker["id"]})
+	if pens != null and pens.get("active", false):
+		pens["kickT"] = time
