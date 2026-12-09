@@ -1393,3 +1393,137 @@ func plan_save(goalkeeper_player: Dictionary, successful: bool, delay: float, ta
 		"k": ball["lastKick"],
 		"catch": successful and random_value() < 0.35
 	}
+
+func begin_restart(restart_info: Dictionary) -> void:
+	var pitch_length: float = P["L"]
+	var pitch_width: float = P["W"]
+	var team: Dictionary = teams[restart_info["team"]]
+	var direction: float = team["dir"]
+	phase = "restart"
+	restart_info["t"] = time
+	restart_info["ready"] = false
+	match restart_info["type"]:
+		"throw":
+			restart_info["tx"] = restart_info["x"]
+			restart_info["tz"] = signf(restart_info["z"]) * (pitch_width + 0.35)
+			restart_info["face"] = atan2(-signf(restart_info["z"]), direction * 0.35)
+		"corner":
+			restart_info["tx"] = restart_info["x"] + signf(restart_info["x"]) * 0.3
+			restart_info["tz"] = restart_info["z"] + signf(restart_info["z"]) * 0.3
+			restart_info["face"] = atan2(-restart_info["z"], -restart_info["x"] * 0.6)
+		"goalkick":
+			restart_info["tx"] = restart_info["x"] - direction * 0.4
+			restart_info["tz"] = restart_info["z"]
+			restart_info["face"] = 0.0 if direction > 0.0 else PI
+		"freekick":
+			var spot_x: float = clampf(restart_info["x"], -pitch_length + 1.0, pitch_length - 1.0)
+			var spot_z: float = clampf(restart_info["z"], -pitch_width + 1.0, pitch_width - 1.0)
+			restart_info["x"] = spot_x
+			restart_info["z"] = spot_z
+			var goal_x := direction * pitch_length
+			var angle := atan2(-spot_z, goal_x - spot_x)
+			restart_info["tx"] = spot_x - cos(angle) * 0.55
+			restart_info["tz"] = spot_z - sin(angle) * 0.55
+			restart_info["face"] = angle
+			var goal_distance := Vector2(goal_x - spot_x, spot_z).length()
+			restart_info["shootable"] = not restart_info.get("indirect", false) and goal_distance < (14.0 if P["small"] else 32.0) and absf(spot_z) < (9.0 if P["small"] else 24.0)
+		"penalty":
+			var goal_x := direction * pitch_length
+			restart_info["x"] = goal_x - direction * P["penSpot"]
+			restart_info["z"] = 0.0
+			restart_info["tx"] = restart_info["x"] - direction * 1.6
+			restart_info["tz"] = 0.0
+			restart_info["face"] = 0.0 if direction > 0.0 else PI
+	restart = restart_info
+	assign_taker(restart_info)
+	ball["owner"] = null
+	ball["vx"] = 0.0
+	ball["vy"] = 0.0
+	ball["vz"] = 0.0
+	ball["frozen"] = true
+	if restart_info["type"] == "penalty":
+		event("penalty", {"team": restart_info["team"]})
+	for controller: Dictionary in humans:
+		if controller["ti"] == restart_info["team"] and restart_info["taker"] != null and (restart_info["taker"]["human"] == null or restart_info["taker"]["human"] == controller["id"]):
+			controlled(controller, restart_info["taker"])
+
+func assign_taker(restart_info: Dictionary) -> void:
+	var team_index: int = restart_info["team"]
+	var team: Dictionary = teams[team_index]
+	var players := on_pitch(team_index)
+	var takers: Dictionary = team.get("takers", {})
+	var taker: Variant = null
+	var preferred_id: Variant = null
+	match restart_info["type"]:
+		"goalkick":
+			taker = goalkeeper(team_index)
+			if taker == null and not players.is_empty():
+				taker = players[0]
+		"penalty":
+			preferred_id = takers.get("penalty")
+			if preferred_id == null:
+				taker = _best_restart_taker(players, ["finishing", "composure"])
+		"corner":
+			preferred_id = takers.get("corner")
+			if preferred_id == null:
+				taker = _best_restart_taker(players, ["passing", "vision"])
+		"freekick":
+			if restart_info.get("shootable", false):
+				preferred_id = takers.get("freekick")
+				if preferred_id == null:
+					taker = _best_restart_taker(players, ["finishing", "passing"])
+	if preferred_id != null:
+		for player: Dictionary in players:
+			if player["id"] == preferred_id:
+				taker = player
+				break
+	if taker == null:
+		var best_distance := INF
+		for player: Dictionary in players:
+			if player["gk"] and restart_info["type"] != "freekick":
+				continue
+			if player["gk"] and relative_x(team_index, restart_info["x"]) > -P["L"] * 0.6:
+				continue
+			var distance := Vector2(player["x"] - restart_info["x"], player["z"] - restart_info["z"]).length()
+			if distance < best_distance:
+				best_distance = distance
+				taker = player
+	restart_info["taker"] = taker
+	if taker != null:
+		taker["ai"]["tx"] = restart_info["tx"]
+		taker["ai"]["tz"] = restart_info["tz"]
+		taker["ai"]["speed"] = "sprint"
+		taker["ai"]["want"] = null
+
+func _best_restart_taker(players: Array[Dictionary], attributes: Array[String]) -> Variant:
+	var best: Variant = null
+	var best_score := -INF
+	for player: Dictionary in players:
+		if player["gk"]:
+			continue
+		var score := float(player["a"][attributes[0]]) + float(player["a"][attributes[1]])
+		if score > best_score:
+			best_score = score
+			best = player
+	return best
+
+func place_ball(restart_info: Dictionary) -> void:
+	ball["frozen"] = false
+	ball["vx"] = 0.0
+	ball["vy"] = 0.0
+	ball["vz"] = 0.0
+	ball["spin"] = 0.0
+	ball["topspin"] = 0.0
+	ball["inNet"] = false
+	if restart_info["type"] == "throw":
+		ball["x"] = restart_info["x"]
+		ball["z"] = signf(restart_info["z"]) * (P["W"] - (0.05 if kickIn else 0.02))
+		ball["y"] = BALL_RADIUS if kickIn else 2.0
+	else:
+		ball["x"] = restart_info["x"]
+		ball["z"] = restart_info["z"]
+		ball["y"] = BALL_RADIUS
+	if restart_info["type"] == "kickoff":
+		ball["x"] = 0.0
+		ball["z"] = 0.0
+	ball["frozen"] = true
