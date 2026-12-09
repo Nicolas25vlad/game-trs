@@ -73,6 +73,50 @@ func _initialize() -> void:
 		check_approx(float(loft["vy"]), 8.579805555555653, "loft pass vertical speed matches source fixture")
 	else:
 		fail("rolling pass model and loft timing are available")
+	if physics.has_method("move_player"):
+		var moving_player: Dictionary = {
+			"x": 0.0, "z": 0.0, "vx": 0.0, "vz": 0.0, "f": 0.0, "sp": 0.0, "dist": 0.0, "turn": 0.0,
+			"stamina": 1.0, "down": 0.0, "lock": 0.0, "act": null,
+			"a": {"pace": 0.77, "accel": 0.76, "agility": 0.85, "dribbling": 0.71},
+			"ai": {"tx": 0.0, "tz": 0.0, "want": {"vx": 6.0, "vz": 2.0}, "face": null},
+		}
+		for frame: int in range(60):
+			physics.move_player(moving_player, {"x": 0.0, "z": 0.0}, {"L": 54.0, "W": 34.0}, float(frame) / 60.0, 1.0 / 60.0)
+		check_approx(float(moving_player["x"]), 3.6147658177471382, "player x displacement matches source movement fixture")
+		check_approx(float(moving_player["z"]), 1.204921939249046, "player z displacement matches source movement fixture")
+		check_approx(float(moving_player["f"]), 0.32175055439664213, "player facing tracks velocity")
+		check_approx(float(moving_player["dist"]), 3.810297730734016, "player distance accumulation matches source fixture")
+	else:
+		fail("inertial player movement is available")
+	if physics.has_method("resolve_bodies"):
+		var player_a: Dictionary = {"x": -0.2, "z": 0.0, "vx": 4.0, "vz": 0.0, "sp": 4.0, "f": 0.0, "down": 0.0, "off": false, "shield": 0.0, "a": {"strength": 0.86, "balance": 0.66}}
+		var player_b: Dictionary = {"x": 0.2, "z": 0.0, "vx": -4.0, "vz": 0.0, "sp": 4.0, "f": 0.0, "down": 0.0, "off": false, "shield": 0.0, "a": {"strength": 0.83, "balance": 0.74}}
+		physics.resolve_bodies([player_a, player_b], 0.0)
+		check_approx(float(player_a["x"]), -0.29995739241585, "body overlap resolution accounts for relative player mass")
+		check_approx(float(player_b["x"]), 0.30004260758414997, "body collision separates both players")
+		check_approx(float(player_a["vx"]), 0.001704303365999138, "inelastic contact removes approach velocity")
+		check_approx(float(player_b["vx"]), 0.001704303365999138, "inelastic response is shared by both players")
+		var coincident_a: Dictionary = {"x": 0.0, "z": 0.0, "vx": 0.0, "vz": 0.0, "sp": 0.0, "f": 0.0, "down": 0.0, "off": false, "shield": 0.0, "a": {"strength": 0.5, "balance": 0.5}}
+		var coincident_b: Dictionary = coincident_a.duplicate(true)
+		physics.resolve_bodies([coincident_a, coincident_b], 0.0)
+		check_true(is_finite(float(coincident_a["x"])) and is_finite(float(coincident_b["x"])) and absf(float(coincident_b["x"]) - float(coincident_a["x"])) > 0.59, "coincident players separate deterministically without NaN")
+	else:
+		fail("player body collisions are available")
+	if physics.has_method("dribble_ball"):
+		var carrier: Dictionary = {"x": 1.0, "z": 2.0, "f": 0.0, "sp": 5.0, "vx": 3.0, "vz": 0.0, "touchCool": 0.0, "gk": false, "a": {"ballControl": 0.77, "dribbling": 0.64}}
+		var carried_ball: Dictionary = {"x": 1.3, "y": 0.11, "z": 2.0, "vx": 0.0, "vy": 0.0, "vz": 0.0, "roll": 0.0}
+		physics.dribble_ball(carried_ball, carrier, 1.0, "play", false, 1.0 / 60.0)
+		check_approx(float(carried_ball["x"]), 1.5002433333333334, "dribble spring position matches original")
+		check_approx(float(carried_ball["vx"]), 12.0146, "dribble spring velocity matches original")
+		check_approx(float(carried_ball["roll"]), 1.8203939393939395, "dribble rotation follows ball travel")
+	else:
+		fail("ball possession and dribble following are available")
+	if physics.has_method("update_fatigue"):
+		var tired_player: Dictionary = {"sp": 4.0, "stamina": 0.5, "off": false, "a": {"stamina": 0.81}}
+		physics.update_fatigue([tired_player], 600.0, 1.0 / 60.0)
+		check_approx(float(tired_player["stamina"]), 0.49999285, "fatigue uses original player stamina attribute")
+	else:
+		fail("player fatigue update is available")
 	print("TRS physics tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
