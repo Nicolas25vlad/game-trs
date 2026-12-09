@@ -16,6 +16,8 @@ var actor_nodes: Dictionary = {}
 var actor_rigs: Dictionary = {}
 var materials: Dictionary = {}
 var visual_meshes: Dictionary = {}
+var kit_textures: Dictionary = {}
+var kit_materials: Dictionary = {}
 var ball_node: Node3D
 var camera: Camera3D
 var animation_driver: TRSAnimation
@@ -304,6 +306,188 @@ func _material(color: Color) -> StandardMaterial3D:
 		materials[key] = material
 	return materials[key]
 
+func _source_kit_texture(kit: Dictionary) -> ImageTexture:
+	var cache_key: String = JSON.stringify(kit, "", true)
+	if kit_textures.has(cache_key):
+		return kit_textures[cache_key]
+	var image := Image.create(512, 512, false, Image.FORMAT_RGBA8)
+	image.fill(Color.TRANSPARENT)
+	for panel in 2:
+		for y in 320:
+			for x in 256:
+				image.set_pixel(panel * 256 + x, y, _source_kit_pixel(kit, x, y, panel == 1))
+	var texture := ImageTexture.create_from_image(image)
+	kit_textures[cache_key] = texture
+	return texture
+
+func _source_kit_material(kit: Dictionary) -> StandardMaterial3D:
+	var cache_key: String = JSON.stringify(kit, "", true)
+	if kit_materials.has(cache_key):
+		return kit_materials[cache_key]
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color.WHITE
+	material.albedo_texture = _source_kit_texture(kit)
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.roughness = 0.88
+	kit_materials[cache_key] = material
+	return material
+
+func _source_kit_pixel(kit: Dictionary, x: int, y: int, mirror: bool) -> Color:
+	var width := 256.0
+	var height := 320.0
+	var px := float(x) + 0.5
+	var py := float(y) + 0.5
+	var primary: Color = _color(kit.get("primary", "#ffffff"), Color.WHITE)
+	var secondary: Color = _color(kit.get("secondary", "#ffffff"), Color.WHITE)
+	var accent: Color = _color(kit.get("accent", "#ffffff"), Color.WHITE)
+	var pattern: String = str(kit.get("pattern", "plain"))
+	var size: float = clampf(float(kit.get("patternSize", 15.0)), 4.0, 40.0)
+	var color: Color = primary
+	match pattern:
+		"stripes":
+			if fposmod(px + size - (size * 0.5 if mirror else 0.0), size * 2.0) < size:
+				color = secondary
+		"pinstripes":
+			if fposmod(px, size * 1.3) < maxf(1.5, size * 0.14):
+				color = secondary
+		"hoops":
+			if fposmod(py, size * 2.0) >= size * 0.5 and fposmod(py, size * 2.0) < size * 1.5:
+				color = secondary
+		"diagonal":
+			var diagonal_x: float = cos(0.55) * px - sin(0.55) * py
+			var diagonal_y: float = sin(0.55) * px + cos(0.55) * py
+			if diagonal_y >= -height and diagonal_y <= height * 2.0 and fposmod(diagonal_x + height * 2.0, size * 2.2) < size:
+				color = secondary
+		"sash":
+			var angle: float = 0.62 if mirror else -0.62
+			var sash_y: float = -sin(angle) * (px - width * 0.5) + cos(angle) * (py - height * 0.45)
+			if absf(sash_y) < size * 1.4:
+				color = secondary
+		"band":
+			if py >= height * 0.36 and py < height * 0.36 + size * 2.6:
+				color = secondary
+				if absf(py - height * 0.36) <= 3.0 or absf(py - (height * 0.36 + size * 2.6)) <= 3.0:
+					color = accent
+		"gradient":
+			color = primary.lerp(secondary, py / height)
+		"half":
+			if (px >= width * 0.5) != mirror:
+				color = secondary
+		"thirds":
+			if px >= width / 3.0 and px < width * 2.0 / 3.0:
+				color = secondary
+			elif (mirror and px < width / 3.0) or (not mirror and px >= width * 2.0 / 3.0):
+				color = accent
+		"quarters":
+			if (mirror and px < width * 0.5 and py < height * 0.5) or (mirror and px >= width * 0.5 and py >= height * 0.5) or (not mirror and px >= width * 0.5 and py < height * 0.5) or (not mirror and px < width * 0.5 and py >= height * 0.5):
+				color = secondary
+		"checker":
+			var cell: float = size * 1.6
+			if (int(floor(px / cell)) + int(floor(py / cell))) % 2 == 1:
+				color = secondary
+		"chevron":
+			var top: float = height * 0.15 + (px / width if px < width * 0.5 else (width - px) / width) * height * 0.27
+			if py >= top and py < top + size * 1.8:
+				color = secondary
+		"diamonds":
+			var cell: float = size * 2.0
+			var row: int = int(floor(py / cell))
+			var center_y: float = (float(row) + 0.5) * cell
+			var offset_x: float = cell * 0.5 if row % 2 == 1 else 0.0
+			var center_x: float = roundf((px - offset_x) / cell) * cell + offset_x
+			if absf(px - center_x) / (cell * 0.3) + absf(py - center_y) / (cell * 0.35) <= 1.0:
+				color = secondary
+		"triangles":
+			var cell: float = size * 2.0
+			var local_x: float = fposmod(px, cell)
+			var local_y: float = fposmod(py, cell)
+			var edge_y: float = cell - absf(local_x - cell * 0.5) * 2.0
+			if local_y >= edge_y:
+				color = secondary
+		"waves":
+			var wave_row: float = roundf((py + size) / (size * 2.2))
+			var wave_y: float = wave_row * size * 2.2 - size + sin(px / width * PI * 3.0) * size * 0.6
+			if absf(py - wave_y) <= size * 0.35:
+				color = secondary
+	var sides: String = str(kit.get("sides", "none"))
+	if sides == "panel" and (px < 22.0 or px >= width - 22.0):
+		color = secondary
+	elif sides == "stripe" and ((px >= 10.0 and px < 17.0) or (px >= width - 17.0 and px < width - 10.0)):
+		color = accent
+	var shoulders: String = str(kit.get("shoulders", "none"))
+	if shoulders == "stripes":
+		for stripe in 3:
+			if py >= 8.0 + stripe * 9.0 and py < 12.0 + stripe * 9.0 and (px < width * 0.28 or px >= width * 0.72):
+				color = accent
+	elif shoulders == "panel" and py < 34.0:
+		color = secondary
+	elif shoulders == "yoke":
+		var yoke_edge: float = 26.0 + (1.0 - absf(px - width * 0.5) / (width * 0.5)) * 26.0
+		if py < yoke_edge:
+			color = secondary
+	if mirror and py < 8.0 and px >= width * 0.5 - 46.0 and px < width * 0.5 + 46.0:
+		color = accent
+	elif not mirror:
+		color = _source_kit_collar_pixel(str(kit.get("collar", "round")), px, py, width * 0.5, color, accent)
+	if kit.get("stitch", true) and ((absf(px - 4.0) <= 0.5 or absf(px - (width - 4.0)) <= 0.5 or absf(py - (height - 8.0)) <= 0.5) and int(py) % 6 < 3):
+		color = color.lerp(Color.BLACK, 0.18)
+	if int(py) % 3 == 0:
+		color = color.lerp(Color.WHITE, 0.06)
+	if py >= height - 5.0:
+		color = accent
+	return color
+
+func _source_kit_collar_pixel(collar: String, x: float, y: float, center: float, color: Color, accent: Color) -> Color:
+	if collar == "polo" and x >= center - 44.0 and x < center + 44.0 and y < 12.0:
+		return accent
+	if collar == "polo" and absf(x - center) < 5.0 and y >= 10.0 and y < 48.0:
+		return accent
+	if collar == "henley" and absf(x - center) < 4.0 and y >= 16.0 and y < 46.0:
+		return accent
+	if collar == "henley" and absf((x - center) / 42.0) < 1.0 and y < 18.0:
+		var ellipse: float = sqrt(pow((x - center) / 42.0, 2.0) + pow(y / 18.0, 2.0))
+		if absf(ellipse - 1.0) * 18.0 <= 3.5:
+			return accent
+	if collar == "wrap":
+		if _source_kit_line_distance(Vector2(x, y), Vector2(center - 44.0, 0), Vector2(center + 8.0, 40.0)) <= 3.5 or _source_kit_line_distance(Vector2(x, y), Vector2(center + 44.0, 0), Vector2(center - 8.0, 40.0)) <= 3.5:
+			return accent
+	if collar == "v":
+		if _source_kit_line_distance(Vector2(x, y), Vector2(center - 40.0, 0), Vector2(center, 44.0)) <= 3.5 or _source_kit_line_distance(Vector2(x, y), Vector2(center, 44.0), Vector2(center + 40.0, 0)) <= 3.5:
+			return accent
+	if collar == "crew" or collar == "henley":
+		var rx: float = 52.0 if collar == "crew" else 42.0
+		var ry: float = 22.0 if collar == "crew" else 18.0
+		var ellipse: float = sqrt(pow((x - center) / rx, 2.0) + pow(y / ry, 2.0))
+		if y >= 0.0 and absf(ellipse - 1.0) * ry <= (5.0 if collar == "crew" else 3.5):
+			return accent
+	if collar == "henley":
+		for button in 3:
+			if Vector2(x - center, y - (22.0 + button * 9.0)).length() <= 2.0:
+				return Color.WHITE
+	if collar == "polo":
+		for button in 2:
+			if Vector2(x - center, y - (20.0 + button * 13.0)).length() <= 2.4:
+				return Color("#a6a6a6")
+	if collar == "round":
+		var round_ellipse: float = sqrt(pow((x - center) / 44.0, 2.0) + pow(y / 20.0, 2.0))
+		if y >= 0.0 and absf(round_ellipse - 1.0) * 20.0 <= 3.5:
+			return accent
+	return color
+
+func _source_kit_line_distance(point: Vector2, start: Vector2, finish: Vector2) -> float:
+	var line := finish - start
+	var projection: float = clampf((point - start).dot(line) / line.length_squared(), 0.0, 1.0)
+	return point.distance_to(start + line * projection)
+
+func _add_mesh_material(parent: Node3D, node_name: String, mesh: Mesh, position: Vector3, scale: Vector3, material: Material) -> void:
+	var instance := MeshInstance3D.new()
+	instance.name = node_name
+	instance.mesh = mesh
+	instance.position = position
+	instance.scale = scale
+	instance.material_override = material
+	parent.add_child(instance)
+
 func _build_actors() -> void:
 	var actors := match_state.all_players()
 	actors.append(match_state.ref)
@@ -340,6 +524,7 @@ func _create_actor_visual(actor: Dictionary) -> Node3D:
 	var skin := _color(appearance.get("skin", "#dcb08c"), Color("#dcb08c"))
 	var hair := _color(appearance.get("hairColor", "#30241e"), Color("#30241e"))
 	var boot := _color(appearance.get("bootColor", "#14202b"), Color("#14202b"))
+	var selected_kit: Dictionary = {}
 	if not actor.get("official", false):
 		var team: Dictionary = match_state.teams[actor["team"]]
 		var club: Dictionary = team["club"]
@@ -347,6 +532,7 @@ func _create_actor_visual(actor: Dictionary) -> Node3D:
 		var kit: Dictionary = kits.get("gk" if actor["gk"] else "home", kits.get("home", {}))
 		if actor["team"] == 1:
 			kit = kits.get("away", kit)
+		selected_kit = kit
 		shirt = _color(kit.get("primary", club.get("primary", "#ffffff")), Color.WHITE)
 		shorts = _color(kit.get("shortsColor", kit.get("secondary", "#111111")), Color("#111111"))
 		socks = _color(kit.get("socksColor", kit.get("primary", "#ffffff")), Color.WHITE)
@@ -355,7 +541,8 @@ func _create_actor_visual(actor: Dictionary) -> Node3D:
 		shirt = Color("#202832")
 		shorts = Color("#202832")
 		socks = Color("#ece8d7")
-	var rig: Dictionary = _add_source_character_parts(roll_root, proportions, appearance, shirt, shorts, socks, trim, skin, hair, boot)
+		selected_kit = {"primary": shirt.to_html(false), "secondary": shorts.to_html(false), "accent": trim.to_html(false), "pattern": "plain", "patternSize": 15}
+	var rig: Dictionary = _add_source_character_parts(roll_root, proportions, appearance, shirt, shorts, socks, trim, skin, hair, boot, selected_kit)
 	rig["model"] = model
 	rig["pitch"] = pitch_root
 	rig["roll"] = roll_root
@@ -393,7 +580,7 @@ func _proportions(appearance: Dictionary) -> Dictionary:
 	var leg_thick := clampf(float(appearance.get("legThick", 1.0)) if appearance.get("legThick", 1.0) else 1.0, 0.6, 1.8)
 	return {"H": height, "shape": shape, "TL": upper_leg, "SL": lower_leg, "FH": foot_height, "hipY": upper_leg + lower_leg + foot_height, "torso": torso_height, "TW": torso_width, "TD": torso_depth, "R": head_radius, "hw": head_width, "neck": neck, "UA": upper_arm, "FA": forearm, "rUA": 0.052 * sqrt(body_width), "rFA": 0.044 * pow(body_width, 0.35), "rT": 0.082 * leg_thick * pow(body_width, 0.45), "rS": 0.058 * leg_thick, "foot": 0.27 * clampf(float(appearance.get("feet", 1.0)) if appearance.get("feet", 1.0) else 1.0, 0.6, 1.9), "hipW": 0.1 * pow(body_width, 0.8) * (1.6 if shape == "sponge" else 1.0)}
 
-func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dictionary, shirt: Color, shorts: Color, socks: Color, trim: Color, skin: Color, hair: Color, boot: Color) -> Dictionary:
+func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dictionary, shirt: Color, shorts: Color, socks: Color, trim: Color, skin: Color, hair: Color, boot: Color, kit: Dictionary) -> Dictionary:
 	var rig: Dictionary = {}
 	var shape := str(p["shape"])
 	var belly := clampf(float(appearance.get("belly", 0.0)), 0.0, 1.6)
@@ -401,7 +588,7 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 	chest.name = "Chest"
 	chest.position = Vector3(0, 0.08, 0)
 	model.add_child(chest)
-	_add_mesh(chest, "Torso", _torso_mesh(shape), Vector3.ZERO, Vector3.ONE, shirt)
+	_add_mesh_material(chest, "Torso", _torso_mesh(shape), Vector3.ZERO, Vector3.ONE, _source_kit_material(kit))
 	_add_ellipsoid(model, "Shorts", Vector3(0, -0.02, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), shorts)
 	if belly > 0.0:
 		_add_ellipsoid(chest, "Belly", Vector3(0, p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1.0 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
@@ -898,6 +1085,7 @@ func _torso_mesh(shape: String) -> Mesh:
 				depth *= 1.0 - pow((y - 0.9) / 0.1, 2.0) * 0.4
 			for column in range(13):
 				var u := float(column) / 12.0
+				surface.set_uv(Vector2((0.5 if half == 1 else 0.0) + u * 0.5, v * (320.0 / 512.0)))
 				var theta := -u * PI if half == 1 else PI - u * PI
 				var exponent: float = profile[0]
 				var cx := cos(theta)

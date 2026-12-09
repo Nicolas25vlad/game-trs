@@ -111,6 +111,23 @@ func _run() -> void:
 				_check(feature is MeshInstance3D and (feature as MeshInstance3D).mesh != null, "beard style " + beard_styles[index] + " uses renderable source geometry")
 			beard_head.free()
 
+	var kit_patterns: Array[String] = ["plain", "stripes", "pinstripes", "hoops", "diagonal", "sash", "band", "gradient", "half", "thirds", "quarters", "checker", "chevron", "diamonds", "triangles", "waves"]
+	var source_kit: Dictionary = {"primary": "#c9ff52", "secondary": "#ffffff", "accent": "#ffe8a0", "pattern": "plain", "patternSize": 15}
+	_check(view.has_method("_source_kit_texture"), "scene exposes source-compatible procedural kit textures")
+	if view.has_method("_source_kit_texture"):
+		var plain_texture: ImageTexture = view.call("_source_kit_texture", source_kit) as ImageTexture
+		_check(plain_texture != null, "source kit painter produces a native texture")
+		if plain_texture != null:
+			var plain_pixels: PackedByteArray = plain_texture.get_image().get_data()
+			for pattern: String in kit_patterns:
+				var patterned_kit: Dictionary = source_kit.duplicate()
+				patterned_kit["pattern"] = pattern
+				var pattern_texture: ImageTexture = view.call("_source_kit_texture", patterned_kit) as ImageTexture
+				_check(pattern_texture != null and (pattern == "plain" or pattern_texture.get_image().get_data() != plain_pixels), "source kit pattern " + pattern + " paints distinct texture pixels")
+	var torso_mesh_instance: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/Torso") as MeshInstance3D
+	var torso_material: StandardMaterial3D = torso_mesh_instance.material_override as StandardMaterial3D if torso_mesh_instance != null else null
+	_check(torso_material != null and torso_material.albedo_texture != null, "match players render their selected source kit texture")
+
 	print("TRS scene tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 
