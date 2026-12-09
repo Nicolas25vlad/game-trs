@@ -13,10 +13,12 @@ const WHITE := Color(0.95, 0.97, 0.95)
 var match_state: TRSMatch
 var human_controller: Dictionary
 var actor_nodes: Dictionary = {}
+var actor_rigs: Dictionary = {}
 var materials: Dictionary = {}
 var visual_meshes: Dictionary = {}
 var ball_node: Node3D
 var camera: Camera3D
+var animation_driver: TRSAnimation
 var hud: Label
 var _camera_ready := false
 var camera_target := Vector3.ZERO
@@ -32,6 +34,7 @@ func _ready() -> void:
 		set_physics_process(false)
 		return
 	match_state = TRSMatch.new(home, away, {"minutes": MATCH_MINUTES, "mode": "pro"})
+	animation_driver = TRSAnimation.new()
 	human_controller = match_state.add_human({"id": "local-1", "side": "home"})
 	_build_environment()
 	_build_actors()
@@ -319,6 +322,12 @@ func _create_actor_visual(actor: Dictionary) -> Node3D:
 	var model := Node3D.new()
 	model.name = "ProceduralTRSCharacter"
 	root.add_child(model)
+	var pitch_root := Node3D.new()
+	pitch_root.name = "PosePitch"
+	model.add_child(pitch_root)
+	var roll_root := Node3D.new()
+	roll_root.name = "PoseRoll"
+	pitch_root.add_child(roll_root)
 	var appearance: Dictionary = actor.get("data", {}).get("appearance", {})
 	if actor.get("official", false):
 		appearance = {"height": 1.02, "headSize": 1.05, "bodyWidth": 1.0, "shoulders": 1.0, "torso": 1.0, "legLength": 1.0, "skin": "#c98c62", "hairColor": "#1d1d1d", "hairStyle": "short", "bootColor": "#111111"}
@@ -346,7 +355,20 @@ func _create_actor_visual(actor: Dictionary) -> Node3D:
 		shirt = Color("#202832")
 		shorts = Color("#202832")
 		socks = Color("#ece8d7")
-	_add_source_character_parts(model, proportions, appearance, shirt, shorts, socks, trim, skin, hair, boot)
+	var rig: Dictionary = _add_source_character_parts(roll_root, proportions, appearance, shirt, shorts, socks, trim, skin, hair, boot)
+	rig["model"] = model
+	rig["pitch"] = pitch_root
+	rig["roll"] = roll_root
+	rig["hip_y"] = float(proportions["hipY"])
+	rig["height"] = float(proportions["H"])
+	rig["seed"] = animation_driver.seed_for(str(actor["id"]))
+	var pose: Array[float] = []
+	pose.resize(TRSAnimation.JOINT_COUNT)
+	rig["pose"] = pose
+	var face_pose: Array[float] = []
+	face_pose.resize(8)
+	rig["face_pose"] = face_pose
+	actor_rigs[actor["id"]] = rig
 	return root
 
 func _proportions(appearance: Dictionary) -> Dictionary:
@@ -371,39 +393,216 @@ func _proportions(appearance: Dictionary) -> Dictionary:
 	var leg_thick := clampf(float(appearance.get("legThick", 1.0)) if appearance.get("legThick", 1.0) else 1.0, 0.6, 1.8)
 	return {"H": height, "shape": shape, "TL": upper_leg, "SL": lower_leg, "FH": foot_height, "hipY": upper_leg + lower_leg + foot_height, "torso": torso_height, "TW": torso_width, "TD": torso_depth, "R": head_radius, "hw": head_width, "neck": neck, "UA": upper_arm, "FA": forearm, "rUA": 0.052 * sqrt(body_width), "rFA": 0.044 * pow(body_width, 0.35), "rT": 0.082 * leg_thick * pow(body_width, 0.45), "rS": 0.058 * leg_thick, "foot": 0.27 * clampf(float(appearance.get("feet", 1.0)) if appearance.get("feet", 1.0) else 1.0, 0.6, 1.9), "hipW": 0.1 * pow(body_width, 0.8) * (1.6 if shape == "sponge" else 1.0)}
 
-func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dictionary, shirt: Color, shorts: Color, socks: Color, trim: Color, skin: Color, hair: Color, boot: Color) -> void:
+func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dictionary, shirt: Color, shorts: Color, socks: Color, trim: Color, skin: Color, hair: Color, boot: Color) -> Dictionary:
+	var rig: Dictionary = {}
 	var shape := str(p["shape"])
 	var belly := clampf(float(appearance.get("belly", 0.0)), 0.0, 1.6)
-	var torso_mesh: Mesh = _torso_mesh(shape)
-	_add_mesh(model, "Torso", torso_mesh, Vector3(0, 0.08, 0), Vector3.ONE, shirt)
+	var chest := Node3D.new()
+	chest.name = "Chest"
+	chest.position = Vector3(0, 0.08, 0)
+	model.add_child(chest)
+	_add_mesh(chest, "Torso", _torso_mesh(shape), Vector3.ZERO, Vector3.ONE, shirt)
 	_add_ellipsoid(model, "Shorts", Vector3(0, -0.02, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), shorts)
 	if belly > 0.0:
-		_add_ellipsoid(model, "Belly", Vector3(0, 0.08 + p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
-	var neck_base: float = 0.08 + float(p["torso"]) * 0.96
-	_add_cylinder(model, "Neck", Vector3(0, neck_base + p["neck"] * 0.5, 0), p["neck"] * 0.11, p["neck"], skin)
-	var head_y: float = neck_base + p["neck"] + p["R"] * 0.92
-	var head_size := Vector3(p["R"] * p["hw"], p["R"], p["R"] * 0.98)
-	_add_mesh(model, "Head", _head_mesh(str(appearance.get("headShape", "round"))), Vector3(0, head_y, 0.01), head_size, skin)
+		_add_ellipsoid(chest, "Belly", Vector3(0, p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1.0 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
+	var neck_base: float = float(p["torso"]) * 0.96
+	var neck := Node3D.new()
+	neck.name = "NeckRoot"
+	neck.position = Vector3(0, neck_base, 0)
+	chest.add_child(neck)
+	_add_cylinder(neck, "Neck", Vector3(0, p["neck"] * 0.5, 0), p["neck"] * 0.11, p["neck"], skin)
+	var head := Node3D.new()
+	head.name = "Head"
+	head.position = Vector3(0, p["neck"] + p["R"] * 0.92, 0.01)
+	neck.add_child(head)
+	_add_mesh(head, "HeadMesh", _head_mesh(str(appearance.get("headShape", "round"))), Vector3.ZERO, Vector3(p["R"] * p["hw"], p["R"], p["R"] * 0.98), skin)
 	if appearance.get("hairStyle", "short") != "bald":
-		_add_ellipsoid(model, "Hair", Vector3(0, head_y + p["R"] * 0.55, -p["R"] * 0.1), Vector3(p["R"] * p["hw"] * 1.04, p["R"] * 0.52, p["R"]), hair)
-	for sign in [-1.0, 1.0]:
-		_add_ellipsoid(model, "Eye", Vector3(sign * p["R"] * 0.36 * p["hw"], head_y + p["R"] * 0.12, p["R"] * 0.88), Vector3(p["R"] * 0.12, p["R"] * 0.13, p["R"] * 0.06), Color("#171d26"))
-	_add_ellipsoid(model, "Nose", Vector3(0, head_y - p["R"] * 0.05, p["R"] * 0.97), Vector3(p["R"] * 0.1, p["R"] * 0.14, p["R"] * 0.14), skin.darkened(0.08))
-	var shoulder_y: float = 0.08 + p["torso"] * 0.86
+		_add_ellipsoid(head, "Hair", Vector3(0, p["R"] * 0.55, -p["R"] * 0.1), Vector3(p["R"] * p["hw"] * 1.04, p["R"] * 0.52, p["R"]), hair)
+	rig["face_parts"] = _add_source_face_parts(head, p, appearance, skin, hair)
+	_add_ellipsoid(chest, "Collar", Vector3(0, p["torso"] * 0.94, 0), Vector3(p["TW"] * 0.28, 0.025, p["TD"] * 0.32), trim)
+	rig["chest"] = chest
+	rig["head"] = head
+	var shoulder_y: float = p["torso"] * 0.86
+	var limbs: Array[Dictionary] = []
+	var limb_mesh: Mesh = _limb_mesh(0.74)
 	for side in [-1.0, 1.0]:
-		var shoulder_x: float = side * p["TW"] * 0.47
-		var limb_mesh: Mesh = _limb_mesh(0.74)
-		_add_mesh(model, "Sleeve", limb_mesh, Vector3(shoulder_x, shoulder_y, 0), Vector3(p["rUA"] * 2.45, p["UA"] * 0.56, p["rUA"] * 2.45), shirt)
-		_add_mesh(model, "Forearm", limb_mesh, Vector3(shoulder_x, shoulder_y - p["UA"] * 0.3, 0), Vector3(p["rUA"] * 2.0, p["UA"] * 0.72, p["rUA"] * 2.0), skin)
-		_add_ellipsoid(model, "Hand", Vector3(shoulder_x, shoulder_y - p["UA"] - p["FA"] * 0.85, 0), Vector3(0.095, 0.12, 0.06), skin)
-		var hip_x: float = side * p["hipW"] * 0.95
-		_add_mesh(model, "ShortsLeg", limb_mesh, Vector3(hip_x, -0.02, 0), Vector3(p["rT"] * 2.55, p["TL"] * 0.5, p["rT"] * 2.55), shorts)
-		_add_mesh(model, "Thigh", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] * 0.25, 0), Vector3(p["rT"] * 2.0, p["TL"] * 0.8, p["rT"] * 2.0), skin)
-		_add_ellipsoid(model, "Knee", Vector3(hip_x, -0.02 - p["TL"], 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
-		_add_mesh(model, "LowerLeg", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] + 0.02, 0), Vector3(p["rS"] * 2.0, p["SL"] * 0.28, p["rS"] * 2.0), skin)
-		_add_mesh(model, "Shin", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] - p["SL"] * 0.15, 0), Vector3(p["rS"] * 2.25, p["SL"] * 0.86, p["rS"] * 2.1), socks)
-		_add_ellipsoid(model, "Boot", Vector3(hip_x, -p["TL"] - p["SL"] - p["FH"] * 0.55, p["foot"] * 0.25), Vector3(0.1, p["FH"] * 0.42, p["foot"] * 0.55), boot)
-	_add_ellipsoid(model, "Collar", Vector3(0, 0.08 + p["torso"] * 0.94, 0), Vector3(p["TW"] * 0.28, 0.025, p["TD"] * 0.32), trim)
+		var is_left: bool = side > 0.0
+		var side_name: String = "Left" if is_left else "Right"
+		var shoulder := Node3D.new()
+		shoulder.name = side_name + "Shoulder"
+		shoulder.position = Vector3(side * p["TW"] * 0.47, shoulder_y, 0)
+		chest.add_child(shoulder)
+		_add_mesh(shoulder, "Sleeve", limb_mesh, Vector3.ZERO, Vector3(p["rUA"] * 2.45, p["UA"] * 0.56, p["rUA"] * 2.45), shirt)
+		_add_mesh(shoulder, "UpperArm", limb_mesh, Vector3(0, -p["UA"] * 0.3, 0), Vector3(p["rUA"] * 2.0, p["UA"] * 0.72, p["rUA"] * 2.0), skin)
+		var elbow := Node3D.new()
+		elbow.name = side_name + "Elbow"
+		elbow.position.y = -p["UA"]
+		shoulder.add_child(elbow)
+		_add_mesh(elbow, "Forearm", limb_mesh, Vector3(0, -p["FA"] * 0.3, 0), Vector3(p["rFA"] * 2.0, p["FA"] * 0.72, p["rFA"] * 2.0), skin)
+		_add_ellipsoid(elbow, "Hand", Vector3(0, -p["FA"], 0), Vector3(0.095, 0.12, 0.06), skin)
+		var hip := Node3D.new()
+		hip.name = side_name + "Hip"
+		hip.position = Vector3(side * p["hipW"] * 0.95, -0.02, 0)
+		model.add_child(hip)
+		_add_mesh(hip, "ShortsLeg", limb_mesh, Vector3.ZERO, Vector3(p["rT"] * 2.55, p["TL"] * 0.5, p["rT"] * 2.55), shorts)
+		_add_mesh(hip, "Thigh", limb_mesh, Vector3(0, -p["TL"] * 0.25, 0), Vector3(p["rT"] * 2.0, p["TL"] * 0.8, p["rT"] * 2.0), skin)
+		var knee := Node3D.new()
+		knee.name = side_name + "Knee"
+		knee.position = Vector3(0, -p["TL"], 0)
+		hip.add_child(knee)
+		_add_ellipsoid(knee, "KneeMesh", Vector3(0, 0, 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
+		_add_mesh(knee, "LowerLeg", limb_mesh, Vector3(0, 0.02, 0), Vector3(p["rS"] * 2.0, p["SL"] * 0.28, p["rS"] * 2.0), skin)
+		_add_mesh(knee, "Shin", limb_mesh, Vector3(0, -p["SL"] * 0.15, 0), Vector3(p["rS"] * 2.25, p["SL"] * 0.86, p["rS"] * 2.1), socks)
+		var ankle := Node3D.new()
+		ankle.name = side_name + "Ankle"
+		ankle.position.y = -p["SL"]
+		knee.add_child(ankle)
+		_add_ellipsoid(ankle, "Boot", Vector3(0, -p["FH"] * 0.55, p["foot"] * 0.25), Vector3(0.1, p["FH"] * 0.42, p["foot"] * 0.55), boot)
+		limbs.append({
+			"side": side,
+			"shoulder_y": shoulder_y,
+			"shoulder": shoulder,
+			"elbow": elbow,
+			"hip": hip,
+			"knee": knee,
+			"ankle": ankle,
+			"shoulder_flex": TRSAnimation.LSF if is_left else TRSAnimation.RSF,
+			"shoulder_abduct": TRSAnimation.LSA if is_left else TRSAnimation.RSA,
+			"elbow_flex": TRSAnimation.LE if is_left else TRSAnimation.RE,
+			"hip_flex": TRSAnimation.LHF if is_left else TRSAnimation.RHF,
+			"hip_abduct": TRSAnimation.LHA if is_left else TRSAnimation.RHA,
+			"knee_flex": TRSAnimation.LK if is_left else TRSAnimation.RK,
+			"ankle_flex": TRSAnimation.LA if is_left else TRSAnimation.RA,
+		})
+	rig["limbs"] = limbs
+	return rig
+
+func _add_source_face_parts(head: Node3D, p: Dictionary, appearance: Dictionary, skin: Color, hair: Color) -> Dictionary:
+	var radius: float = float(p["R"])
+	var head_width: float = float(p["hw"])
+	var head_shape: String = str(appearance.get("headShape", "round"))
+	var eye_size: float = float(appearance.get("eyeSize", 1.0)) if appearance.get("eyeSize", 1.0) else 1.0
+	var brow_scale: float = float(appearance.get("brows", 1.0)) if appearance.get("brows", 1.0) else 1.0
+	var brow_color: Color = hair * 0.85
+	var eye_color: Color = _color(appearance.get("eyeColor", "#245486"), Color("#245486"))
+	var mouth_source: Color = _color(appearance.get("mouthColor", "#9a5048"), Color("#9a5048"))
+	var lip_color: Color = mouth_source.lerp(skin, 0.5)
+	var mouth_y: float = -radius * 0.44
+	var mouth_z: float = _head_surface_depth(0.0, mouth_y, radius, head_width, head_shape) - radius * 0.035
+	var eyes: Array[Dictionary] = []
+	var brows: Array[Dictionary] = []
+	var upper_lips: Array[MeshInstance3D] = []
+	var lower_lips: Array[MeshInstance3D] = []
+	for side in [1.0, -1.0]:
+		var eye_x: float = side * radius * 0.36
+		var eye_y: float = radius * 0.12
+		var eye_z: float = _head_surface_depth(eye_x, eye_y, radius, head_width, head_shape)
+		var eye_root := Node3D.new()
+		eye_root.name = "EyeLeft" if side > 0.0 else "EyeRight"
+		eye_root.position = Vector3(eye_x, eye_y, eye_z)
+		head.add_child(eye_root)
+		_add_ellipsoid(eye_root, "White", Vector3(0, 0, -radius * 0.05), Vector3(radius * 0.17 * eye_size, radius * 0.2 * eye_size, radius * 0.1), Color("#fafaf7"))
+		_add_ellipsoid(eye_root, "Iris", Vector3(0, -radius * 0.01, radius * 0.025), Vector3(radius * 0.105 * eye_size, radius * 0.11 * eye_size, radius * 0.05), eye_color)
+		_add_ellipsoid(eye_root, "Pupil", Vector3(side * radius * 0.004, -radius * 0.01, radius * 0.055), Vector3(radius * 0.055 * eye_size, radius * 0.058 * eye_size, radius * 0.025), Color("#0a0a0f"))
+		_add_ellipsoid(eye_root, "Highlight", Vector3(-radius * 0.03, radius * 0.03, radius * 0.075), Vector3(radius * 0.025, radius * 0.025, radius * 0.01), Color("#ffffff"))
+		_add_ellipsoid(eye_root, "UpperLid", Vector3.ZERO, Vector3(radius * 0.185 * eye_size, radius * 0.01, radius * 0.11), skin)
+		eyes.append({
+			"side": side,
+			"eye_size": eye_size,
+			"white": eye_root.get_node("White"),
+			"iris": eye_root.get_node("Iris"),
+			"pupil": eye_root.get_node("Pupil"),
+			"highlight": eye_root.get_node("Highlight"),
+			"lid": eye_root.get_node("UpperLid"),
+		})
+		var brow_y: float = radius * 0.37
+		var brow_z: float = _head_surface_depth(eye_x, brow_y, radius, head_width, head_shape) + radius * 0.005
+		var brow_root := Node3D.new()
+		brow_root.name = "EyebrowLeft" if side > 0.0 else "EyebrowRight"
+		brow_root.position = Vector3(eye_x, brow_y, brow_z)
+		head.add_child(brow_root)
+		_add_box(brow_root, "BrowMesh", Vector3.ZERO, Vector3(radius * 0.27, radius * 0.055 * brow_scale, radius * 0.06), brow_color)
+		brows.append({"side": side, "root": brow_root})
+		for lip_side in [side]:
+			var upper := Vector3(lip_side * radius * 0.1, mouth_y + radius * 0.022, mouth_z + radius * 0.025)
+			var lower := Vector3(lip_side * radius * 0.1, mouth_y - radius * 0.025, mouth_z + radius * 0.02)
+			_add_ellipsoid(head, "UpperLipLeft" if lip_side > 0.0 else "UpperLipRight", upper, Vector3(radius * 0.13, radius * 0.024, radius * 0.04), lip_color)
+			_add_ellipsoid(head, "LowerLipLeft" if lip_side > 0.0 else "LowerLipRight", lower, Vector3(radius * 0.12, radius * 0.028, radius * 0.04), lip_color)
+			upper_lips.append(head.get_node("UpperLipLeft" if lip_side > 0.0 else "UpperLipRight") as MeshInstance3D)
+			lower_lips.append(head.get_node("LowerLipLeft" if lip_side > 0.0 else "LowerLipRight") as MeshInstance3D)
+	_add_ellipsoid(head, "Nose", Vector3(0, -radius * 0.06, _head_surface_depth(0.0, -radius * 0.06, radius, head_width, head_shape) + radius * 0.02), Vector3(radius * 0.1, radius * 0.15, radius * 0.13), skin.darkened(0.1))
+	_add_ellipsoid(head, "Mouth", Vector3(0, mouth_y, mouth_z), Vector3(radius * 0.2, radius * 0.018, radius * 0.06), Color(0.25, 0.07, 0.07))
+	_add_box(head, "MouthTeeth", Vector3(0, mouth_y + radius * 0.05, mouth_z + radius * 0.03), Vector3(radius * 0.26, radius * 0.06, radius * 0.02), Color(0.96, 0.95, 0.9))
+	return {
+		"radius": radius,
+		"head_width": head_width,
+		"head_shape": head_shape,
+		"brow_y": radius * 0.37,
+		"eyes": eyes,
+		"brows": brows,
+		"mouth": head.get_node("Mouth"),
+		"teeth": head.get_node("MouthTeeth"),
+		"upper_lips": upper_lips,
+		"lower_lips": lower_lips,
+	}
+
+func _head_surface_depth(x: float, y: float, radius: float, head_width: float, head_shape: String) -> float:
+	var flat: float = 0.93 if head_shape == "square" else 0.97 if head_shape == "wide" else 1.0
+	var width_factor: float = 0.78 + 0.22 * (y / radius + 1.0) * 0.5 if head_shape == "heart" else 1.0
+	var height_factor: float = 1.24 if head_shape == "long" else 1.1 if head_shape == "oval" else 1.0
+	var nx: float = x / (radius * head_width * width_factor)
+	var ny: float = y / (radius * height_factor)
+	var profile: float = sqrt(maxf(0.0, 1.0 - nx * nx * 0.85 - ny * ny))
+	return radius * 0.97 * (0.92 if head_shape == "long" else 1.0) * maxf(flat * 0.6, profile)
+
+func _apply_face_pose(rig: Dictionary, face: Array[float], pose: Array[float], time: float) -> void:
+	var parts: Dictionary = rig["face_parts"]
+	var radius: float = float(parts["radius"])
+	var mouth_open: float = clampf(face[3] + pose[TRSAnimation.MO], 0.0, 1.1)
+	var mouth_width: float = face[5]
+	var smile: float = face[4]
+	var mouth: MeshInstance3D = parts["mouth"]
+	mouth.scale = Vector3(radius * 0.2 * mouth_width, radius * (0.018 + 0.17 * mouth_open), radius * 0.06)
+	mouth.position.y = -radius * 0.44 - mouth_open * radius * 0.04
+	var teeth: MeshInstance3D = parts["teeth"]
+	teeth.visible = mouth_open > 0.2 and smile > 0.3
+	teeth.position = Vector3(0, -radius * 0.44 + radius * 0.05, mouth.position.z + radius * 0.03)
+	teeth.scale.x = radius * 0.26 * mouth_width
+	var upper_lips: Array = parts["upper_lips"]
+	var lower_lips: Array = parts["lower_lips"]
+	for index in 2:
+		var side: float = 1.0 if index == 0 else -1.0
+		var upper: MeshInstance3D = upper_lips[index]
+		upper.position = Vector3(side * radius * 0.1 * mouth_width, -radius * 0.44 + radius * (0.022 + 0.07 * mouth_open) + smile * radius * 0.035, mouth.position.z + radius * 0.025)
+		upper.rotation.z = side * smile * 0.42
+		upper.scale = Vector3(radius * 0.13 * mouth_width, radius * 0.024, radius * 0.04)
+		var lower: MeshInstance3D = lower_lips[index]
+		lower.position = Vector3(side * radius * 0.1 * mouth_width, -radius * 0.44 - radius * (0.025 + 0.11 * mouth_open) + smile * radius * 0.02, mouth.position.z + radius * 0.02)
+		lower.rotation.z = -side * smile * 0.2
+		lower.scale = Vector3(radius * 0.12 * mouth_width, radius * 0.028, radius * 0.04)
+	var blink: float = 0.12 if sin(time * 1.1 + float(rig["seed"]) * 7.0) > 0.985 else 1.0
+	var eye_open: float = clampf(face[2], 0.08, 1.35) * blink
+	for eye: Dictionary in parts["eyes"]:
+		var eye_size: float = float(eye["eye_size"])
+		var white: MeshInstance3D = eye["white"]
+		white.scale.y = radius * 0.2 * eye_size * eye_open
+		var iris: MeshInstance3D = eye["iris"]
+		iris.scale.y = radius * 0.11 * eye_size * minf(1.0, eye_open * 1.05)
+		var pupil: MeshInstance3D = eye["pupil"]
+		pupil.scale.y = radius * 0.058 * eye_size * minf(1.0, eye_open * 1.1)
+		var highlight: MeshInstance3D = eye["highlight"]
+		highlight.visible = eye_open > 0.3
+		var lid: MeshInstance3D = eye["lid"]
+		lid.visible = eye_open < 0.95
+		lid.position.y = radius * 0.2 * eye_size * eye_open
+		lid.scale = Vector3(radius * 0.185 * eye_size, radius * 0.13 * eye_size * (1.05 - eye_open), radius * 0.11)
+	for brow: Dictionary in parts["brows"]:
+		var side: float = float(brow["side"])
+		var brow_root: Node3D = brow["root"]
+		var brow_y: float = radius * 0.37 + face[0] * radius * 0.1
+		brow_root.position.y = brow_y
+		brow_root.position.z = _head_surface_depth(side * radius * 0.36, brow_y, radius, float(parts["head_width"]), str(parts["head_shape"])) + radius * 0.005
+		brow_root.rotation.z = -side * face[1] * 0.42
 
 func _torso_mesh(shape: String) -> Mesh:
 	var cache_key := "torso:" + shape
@@ -658,10 +857,61 @@ func _sync_actors(alpha: float) -> void:
 		node.position = Vector3(lerpf(player["px"], player["x"], alpha), 0.0, lerpf(player["pz"], player["z"], alpha))
 		node.rotation.y = PI * 0.5 - lerp_angle(player["pf"], player["f"], alpha)
 		node.visible = not player["off"]
+		_update_actor_animation(player, alpha)
 	for official: Dictionary in [match_state.ref, match_state.ars[0], match_state.ars[1]]:
 		var node: Node3D = actor_nodes[official["id"]]
 		node.position = Vector3(lerpf(official["px"], official["x"], alpha), 0.0, lerpf(official["pz"], official["z"], alpha))
 		node.rotation.y = PI * 0.5 - lerp_angle(official["pf"], official["f"], alpha)
+		_update_actor_animation(official, alpha)
+
+func _update_actor_animation(actor: Dictionary, alpha: float) -> void:
+	var rig: Dictionary = actor_rigs[actor["id"]]
+	var pose: Array[float] = rig["pose"]
+	var animation_time: float = float(match_state.time) + TRSMatch.DT * alpha
+	var face_pose: Array[float] = rig["face_pose"]
+	var actor_info: Dictionary = actor.get("info", {})
+	var base_emotion: String = "neutral" if actor.get("official", false) else "tired" if float(actor_info.get("energy", actor.get("stamina", 1.0))) < 0.45 else "concentrated"
+	animation_driver.face(face_pose, actor.get("emos", []), animation_time, base_emotion)
+	animation_driver.locomotion(
+		pose,
+		float(actor.get("sp", 0.0)),
+		float(actor.get("dist", 0.0)),
+		animation_time,
+		float(rig["seed"]),
+		float(actor.get("turn", 0.0))
+	)
+	animation_driver.apply_action(pose, actor.get("act"), animation_time)
+	var ball: Dictionary = match_state.ball
+	var look_angle: float = atan2(float(ball["z"]) - float(actor["z"]), float(ball["x"]) - float(actor["x"])) - float(actor["f"])
+	look_angle = atan2(sin(look_angle), cos(look_angle))
+	pose[TRSAnimation.HY] += clampf(look_angle, -1.1, 1.1) * 0.6 * (1.0 - minf(1.0, absf(pose[TRSAnimation.RP])))
+	var model: Node3D = rig["model"]
+	model.position = Vector3(pose[TRSAnimation.RS], float(rig["hip_y"]) + pose[TRSAnimation.RY] * (0.6 + 0.4 * float(rig["height"])), pose[TRSAnimation.RF])
+	model.rotation.y = pose[TRSAnimation.RW]
+	var pitch: Node3D = rig["pitch"]
+	pitch.rotation.x = pose[TRSAnimation.RP]
+	var roll: Node3D = rig["roll"]
+	roll.rotation.z = pose[TRSAnimation.RR]
+	var chest: Node3D = rig["chest"]
+	chest.rotation = Vector3(pose[TRSAnimation.SB], pose[TRSAnimation.ST], pose[TRSAnimation.SS])
+	var head: Node3D = rig["head"]
+	head.rotation = Vector3(pose[TRSAnimation.HP] + face_pose[6] * 0.45, pose[TRSAnimation.HY], pose[TRSAnimation.HR])
+	for limb: Dictionary in rig["limbs"]:
+		var side: float = float(limb["side"])
+		var shoulder: Node3D = limb["shoulder"]
+		shoulder.rotation.x = -pose[limb["shoulder_flex"]]
+		shoulder.rotation.z = side * (pose[limb["shoulder_abduct"]] + 0.08)
+		shoulder.position.y = float(limb["shoulder_y"]) - face_pose[7] * 0.03
+		var elbow: Node3D = limb["elbow"]
+		elbow.rotation.x = -pose[limb["elbow_flex"]]
+		var hip: Node3D = limb["hip"]
+		hip.rotation.x = -pose[limb["hip_flex"]]
+		hip.rotation.z = side * pose[limb["hip_abduct"]] + side * 0.02
+		var knee: Node3D = limb["knee"]
+		knee.rotation.x = pose[limb["knee_flex"]]
+		var ankle: Node3D = limb["ankle"]
+		ankle.rotation.x = -pose[limb["ankle_flex"]]
+	_apply_face_pose(rig, face_pose, pose, animation_time)
 
 func _sync_ball(alpha: float) -> void:
 	ball_node.position = Vector3(lerpf(match_state.ball["px"], match_state.ball["x"], alpha), lerpf(match_state.ball["py"], match_state.ball["y"], alpha), lerpf(match_state.ball["pz"], match_state.ball["z"], alpha))

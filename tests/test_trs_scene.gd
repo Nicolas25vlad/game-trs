@@ -19,6 +19,12 @@ func _run() -> void:
 	_check(view.get_node_or_null("Field") is Node3D, "scene creates the pitch environment")
 	_check(view.get_node_or_null("Actors") != null and view.get_node("Actors").get_child_count() == 25, "scene creates all players and officials")
 	var state: TRSMatch = view.get("match_state")
+	var first_player: Dictionary = state.teams[0]["players"][0]
+	var actor_nodes: Dictionary = view.get("actor_nodes")
+	var actor_visual: Node3D = actor_nodes[first_player["id"]]
+	var model: Node3D = actor_visual.get_node("ProceduralTRSCharacter") as Node3D
+	_check(model.get_node_or_null("PosePitch/PoseRoll/Chest/LeftShoulder/LeftElbow") is Node3D, "upper-body controls follow the source shoulder/elbow hierarchy")
+	_check(model.get_node_or_null("PosePitch/PoseRoll/LeftHip/LeftKnee/LeftAnkle") is Node3D, "lower-body controls follow the source hip/knee/ankle hierarchy")
 	var initial_steps: int = state.steps
 	view._physics_process(TRSMatch.DT)
 	_check(state.steps == initial_steps + 1, "scene advances one simulation tick per physics callback")
@@ -43,10 +49,49 @@ func _run() -> void:
 	_check(command["pass"], "keyboard pass action reaches the logical match command")
 	Input.action_release("pass")
 
+	var animation: Variant = load("res://game/trs_animation.gd").new()
+	var expected_pose: Array[float] = []
+	expected_pose.resize(27)
+	first_player["sp"] = 4.2
+	first_player["dist"] = 17.8
+	first_player["turn"] = -1.2
+	animation.locomotion(expected_pose, 4.2, 17.8, state.time, animation.seed_for(str(first_player["id"])), -1.2)
+	view.call("_sync_actors", 0.0)
+	var left_hip: Node3D = model.get_node("PosePitch/PoseRoll/LeftHip") as Node3D
+	_check(absf(left_hip.rotation.x + expected_pose[16]) < 0.00001, "rendered leg rotation applies the source locomotion pose")
+	var action: Dictionary = {"clip": "pass", "t0": state.time - 0.2, "t1": state.time + 0.6, "p": {}}
+	first_player["act"] = action
+	var expected_action_pose: Array[float] = []
+	expected_action_pose.resize(27)
+	animation.locomotion(expected_action_pose, 4.2, 17.8, state.time, animation.seed_for(str(first_player["id"])), -1.2)
+	animation.apply_action(expected_action_pose, action, state.time)
+	view.call("_sync_actors", 0.0)
+	var right_hip: Node3D = model.get_node("PosePitch/PoseRoll/RightHip") as Node3D
+	_check(absf(right_hip.rotation.x + expected_action_pose[20]) < 0.00001, "match action state applies the source kick clip to the rig")
+	var facial_mouth: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/NeckRoot/Head/Mouth") as MeshInstance3D
+	var facial_eye: MeshInstance3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/NeckRoot/Head/EyeLeft/White") as MeshInstance3D
+	var facial_brow: Node3D = model.get_node_or_null("PosePitch/PoseRoll/Chest/NeckRoot/Head/EyebrowLeft") as Node3D
+	_check(facial_mouth != null and facial_eye != null and facial_brow != null, "source face rig includes animated eyes, brows, and mouth")
+	var actor_rigs: Dictionary = view.get("actor_rigs")
+	var face_rig: Dictionary = actor_rigs[first_player["id"]]
+	_check(face_rig.has("face_pose") and face_rig.has("face_parts"), "scene retains reusable facial pose and source feature bindings")
+	if facial_mouth != null and facial_eye != null and face_rig.has("face_pose") and face_rig.has("face_parts"):
+		var emotion_time: float = float(state.time)
+		first_player["emos"] = [{"e": "pain", "t0": emotion_time - 0.175, "t1": emotion_time + 0.825, "k": 1.0}]
+		var expected_face: Array[float] = []
+		expected_face.resize(8)
+		animation.face(expected_face, first_player["emos"], emotion_time, "concentrated")
+		view.call("_sync_actors", 0.0)
+		_check(absf(float(face_rig["face_pose"][3]) - expected_face[3]) < 0.00001, "live actor emotion blends through the source face formula")
+		var mouth_radius: float = float(face_rig["face_parts"]["radius"])
+		_check(absf(facial_mouth.scale.y - mouth_radius * (0.018 + 0.17 * expected_face[3])) < 0.00001, "mouth opening changes the source mouth geometry")
+		_check(absf((facial_brow.position.y - float(face_rig["face_parts"]["brow_y"])) - expected_face[0] * mouth_radius * 0.1) < 0.00001, "emotion shifts eyebrows by the source pose amount")
+
 	print("TRS scene tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 
 func _check(condition: bool, label: String) -> void:
+
 	checks += 1
 	if not condition:
 		failed += 1
