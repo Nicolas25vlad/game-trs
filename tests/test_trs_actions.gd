@@ -36,6 +36,25 @@ func _initialize() -> void:
 	match_state.ball["x"] = -17.6
 	match_state.ball["z"] = 4.0
 	match_state.ball["y"] = 0.11
+	var selection: Dictionary = match_state.pass_target(passer, 0.0, "ground", true, 0.55)
+	_check(selection["to"]["id"] == "br-flamengo-19" and selection["x"] == -1.6 and selection["z"] == 6.0, "assisted pass target matches official risk scoring")
+	var lead: Dictionary = match_state.lead_point(passer, receiver, "through")
+	_check(is_equal_approx(lead["x"], 5.867578337374395) and is_equal_approx(lead["z"], 7.444140554208535), "through-pass lead matches official flight-time prediction")
+
+	var offside_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	var offside_passer: Dictionary = offside_match.teams[0].players[9]
+	var offside_receiver: Dictionary = offside_match.teams[0].players[8]
+	for teammate: Dictionary in offside_match.teams[0].players:
+		teammate["x"] = -5.0
+	for defender: Dictionary in offside_match.teams[1].players:
+		defender["x"] = 0.0
+	offside_passer["x"] = 10.0
+	offside_receiver["x"] = 20.0
+	offside_match.ball["x"] = 10.0
+	offside_match.snap_offside(offside_passer)
+	_check(offside_match.offsideSnap["ids"].has(offside_receiver["id"]), "offside positions are snapshotted at pass time")
+	offside_match.snap_offside(offside_passer, true)
+	_check(offside_match.offsideSnap == null, "exempt restart clears the offside snapshot")
 	var sent: bool = match_state.pass_ball(passer, {"kind": "ground", "to": receiver, "x": -2.0, "z": 8.0, "power": 0.55})
 	_check(sent and match_state.ball["owner"] == null, "owned ball becomes a free ball on pass")
 	_check(is_equal_approx(match_state.ball["vx"], 12.066567508400539) and is_equal_approx(match_state.ball["vz"], 3.0494664628384642), "fixed-seed ground-pass trajectory matches official source")
