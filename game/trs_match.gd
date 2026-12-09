@@ -85,6 +85,7 @@ var gkHoldT := 0.0
 
 var _data := TRSData.new()
 var _modes := TRSModes.new()
+var _physics := TRSPhysics.new()
 
 func _init(home: Dictionary, away: Dictionary, options: Dictionary = {}) -> void:
 	opts = options.duplicate(true)
@@ -480,3 +481,334 @@ func rec_init() -> void:
 	acts.resize(capacity)
 	rec = {"N": capacity, "i": 0, "count": 0, "actors": [], "ball": ball_buffer,
 		"pos": null, "acts": acts, "time": time_buffer}
+
+func random_value() -> float:
+	return rng.next_float()
+
+func gaussian_value() -> float:
+	return rng.gaussian()
+
+func set_last(player: Dictionary) -> void:
+	ball["last"] = player
+	ball["lastTeam"] = player["team"]
+	ball["lastTouchT"] = time
+
+func nearest(team_index: int, x: float, z: float, exclude: Variant = null) -> Variant:
+	var best: Variant = null
+	var best_distance := INF
+	for player: Dictionary in on_pitch(team_index):
+		if player == exclude:
+			continue
+		var distance := Vector2(player["x"] - x, player["z"] - z).length()
+		if distance < best_distance:
+			best_distance = distance
+			best = player
+	return {"p": best, "d": best_distance} if best != null else null
+
+func pressure_on(player: Dictionary) -> float:
+	var rival: Variant = nearest(opponent(player["team"]), player["x"], player["z"])
+	return clampf(1.0 - (float(rival["d"]) - 0.8) / 5.0, 0.0, 1.0) if rival != null else 0.0
+
+func _execution_multiplier(player: Dictionary) -> float:
+	if player.get("human") != null:
+		return 1.0
+	return float(diff[teams[player["team"]]["side"]]["exec"])
+
+func _pass_time(kind: String, distance: float) -> float:
+	return _physics.pass_time(kind, distance)
+
+func _project_segment(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> Dictionary:
+	var dx := bx - ax
+	var dz := bz - az
+	var length_squared := dx * dx + dz * dz
+	var u := clampf(((px - ax) * dx + (pz - az) * dz) / (length_squared if length_squared != 0.0 else 1.0), 0.0, 1.0)
+	var cx := ax + dx * u
+	var cz := az + dz * u
+	return {"u": u, "d": Vector2(px - cx, pz - cz).length()}
+
+func _lane_risk(player: Dictionary, tx: float, tz: float, kind: String) -> float:
+	var distance := Vector2(tx - player["x"], tz - player["z"]).length()
+	var ground := kind == "ground" or kind == "through"
+	var ground_pass: Dictionary = _physics.ground_pass(kind, distance) if ground else {}
+	var flight_time: float = float(ground_pass["T"]) if ground else _physics.loft_time(kind, distance)
+	var risk := 0.0
+	for rival: Dictionary in on_pitch(opponent(player["team"])):
+		var projection := _project_segment(rival["x"], rival["z"], player["x"], player["z"], tx, tz)
+		if not ground and float(projection["u"]) < 0.82:
+			continue
+		var ball_time: float = (_physics.roll_time_to(float(ground_pass["v0"]), distance * float(projection["u"])) if ground else flight_time * float(projection["u"])) * 1.15
+		var reach := 1.6 if rival["gk"] else 0.9
+		var player_time: float = maxf(0.0, float(projection["d"]) - reach) / 6.8 + (0.15 if rival["gk"] else 0.25)
+		var local_risk := clampf((ball_time - player_time) * 2.2 + 0.25, 0.0, 1.0)
+		if float(rival["beaten"]) > time:
+			local_risk *= 0.3
+		risk = maxf(risk, local_risk)
+	var nearest_rival: Variant = nearest(opponent(player["team"]), tx, tz)
+	if nearest_rival != null and float(nearest_rival["d"]) < 2.5:
+		risk = minf(1.0, risk + 0.18)
+	return risk
+
+func pass_target(player: Dictionary, direction: float, kind: String, assist: bool = true, power: Variant = null, wide: bool = false) -> Dictionary:
+	var best: Variant = null
+	var best_score := -INF
+	var b := ball
+	for teammate: Dictionary in on_pitch(player["team"]):
+		if teammate == player:
+			continue
+		var dx: float = float(teammate["x"]) - b["x"]
+		var dz: float = float(teammate["z"]) - b["z"]
+		var distance := Vector2(dx, dz).length()
+		if distance < 3.0:
+			continue
+		var angle := absf(_angle_difference(atan2(dz, dx), direction)) * (0.25 if wide else 1.0)
+		if angle > (1.05 if assist else 0.45):
+			continue
+		var wanted_distance: float
+		if kind == "through":
+			wanted_distance = 24.0
+		elif kind == "cross" or kind == "long" or kind == "lob":
+			wanted_distance = 30.0
+		elif power != null:
+			wanted_distance = 8.0 + float(power) * 30.0
+		else:
+			wanted_distance = 14.0
+		var free_space: Variant = nearest(opponent(player["team"]), teammate["x"], teammate["z"])
+		var score_value := -angle * 16.0 - absf(distance - wanted_distance) * 0.35 + (minf(float(free_space["d"]), 6.0) if free_space != null else 6.0) * 1.1 - (14.0 if teammate["gk"] else 0.0)
+		score_value -= _lane_risk(player, teammate["x"], teammate["z"], kind) * 12.0
+		if kind == "cross":
+			score_value += 14.0 if in_box(teams[player["team"]]["dir"], teammate["x"], teammate["z"]) else -8.0
+		if score_value > best_score:
+			best_score = score_value
+			best = teammate
+	if best == null and assist and not wide:
+		return pass_target(player, direction, kind, assist, power, true)
+	if best != null and assist:
+		var lead: Dictionary = lead_point(player, best, kind) if kind == "through" else {"x": best["x"] + best["vx"] * 0.35, "z": best["z"] + best["vz"] * 0.35}
+		return {"to": best, "x": lead["x"], "z": lead["z"]}
+	var default_power := 0.4 if kind == "ground" else 0.5
+	var fallback_distance := 8.0 + (float(power) if power != null else default_power) * 30.0 if kind != "through" and kind != "ground" else (8.0 + (float(power) if power != null else 0.4) * 30.0 if kind == "ground" else 20.0 + (float(power) if power != null else 0.5) * 18.0)
+	if kind != "ground" and kind != "through":
+		fallback_distance = 18.0 + (float(power) if power != null else 0.5) * 30.0
+	return {"to": null, "x": b["x"] + cos(direction) * fallback_distance, "z": b["z"] + sin(direction) * fallback_distance}
+
+func lead_point(player: Dictionary, receiver: Dictionary, kind: String) -> Dictionary:
+	var direction: float = teams[receiver["team"]]["dir"]
+	var distance := Vector2(receiver["x"] - ball["x"], receiver["z"] - ball["z"]).length()
+	var flight_time := _pass_time(kind, distance)
+	for _iteration: int in range(2):
+		flight_time = _pass_time(kind, Vector2(receiver["x"] + receiver["vx"] * flight_time * 0.6 - ball["x"], receiver["z"] + receiver["vz"] * flight_time * 0.6 - ball["z"]).length())
+	var lead_x: float = receiver["x"] + receiver["vx"] * flight_time * 0.6 + (direction * minf(7.0, 2.5 + receiver["a"]["pace"] * 5.0) * (0.5 if small else 1.0) if kind == "through" else 0.0)
+	var lead_z: float = receiver["z"] + receiver["vz"] * flight_time * 0.6
+	var limit: float = float(P["L"]) - (2.5 if small else 7.5)
+	if direction * lead_x > limit:
+		lead_x = direction * limit
+	return {"x": clampf(lead_x, -P["L"] + 1.0, P["L"] - 1.0), "z": clampf(lead_z, -P["W"] + 1.5, P["W"] - 1.5)}
+
+func in_box(end_sign: float, x: float, z: float) -> bool:
+	return end_sign * x > P["L"] - P["boxDepth"] and absf(z) < P["boxHalfW"] and end_sign * x <= P["L"] + 0.3
+
+func _angle_difference(a: float, b: float) -> float:
+	return fposmod(a - b + PI * 3.0, TAU) - PI
+
+func snap_offside(player: Dictionary, exempt: bool = false) -> void:
+	if not offsideOn or exempt:
+		offsideSnap = null
+		return
+	var direction: float = teams[player["team"]]["dir"]
+	var defenders: Array[float] = []
+	for defender: Dictionary in on_pitch(opponent(player["team"])):
+		defenders.append(float(defender["x"]) * direction)
+	defenders.sort()
+	defenders.reverse()
+	var second_last := defenders[1] if defenders.size() > 1 else -1e9
+	var line := maxf(second_last, float(ball["x"]) * direction)
+	var ids: Dictionary = {}
+	for teammate: Dictionary in on_pitch(player["team"]):
+		if teammate == player:
+			continue
+		var relative_position: float = float(teammate["x"]) * direction
+		if relative_position > 0.0 and relative_position > line + 0.15:
+			ids[teammate["id"]] = true
+	offsideSnap = {"team": player["team"], "ids": ids, "from": player, "t": time, "x": ball["x"]} if not ids.is_empty() else null
+
+func fx_add(effect_type: String, details: Dictionary = {}) -> void:
+	var effect := {"type": effect_type, "t": time}
+	effect.merge(details, true)
+	fx.append(effect)
+	if fx.size() > 80:
+		fx.pop_front()
+
+func pass_ball(player: Dictionary, options: Dictionary) -> bool:
+	var now := time
+	var y_from_hands := false
+	if ball["owner"] != player and not options.get("first", false) and not options.get("throwIn", false) and not options.get("set", false):
+		return false
+	var target_x: float = float(options["x"]) if options.has("x") else 0.0
+	var target_z: float = float(options["z"]) if options.has("z") else 0.0
+	var receiver: Variant = options.get("to")
+	var kind: String = str(options.get("kind", "ground"))
+	if not options.has("x"):
+		var direction := atan2(float(options.get("dirz", 0.0)), float(options.get("dirx", 0.0))) if float(options.get("dirx", 0.0)) != 0.0 or float(options.get("dirz", 0.0)) != 0.0 else float(player["f"])
+		var target := pass_target(player, direction, kind, options.get("assist", true), options.get("power"))
+		receiver = target["to"]
+		target_x = target["x"]
+		target_z = target["z"]
+	elif receiver != null and kind == "through":
+		var lead := lead_point(player, receiver, kind)
+		target_x = lead["x"]
+		target_z = lead["z"]
+	if gkHolding == player:
+		gkHolding = null
+		y_from_hands = true
+	var distance := maxf(1.0, Vector2(target_x - ball["x"], target_z - ball["z"]).length())
+	var pressure := pressure_on(player)
+	var execution := _execution_multiplier(player)
+	var body_angle := absf(_angle_difference(atan2(target_z - ball["z"], target_x - ball["x"]), player["f"]))
+	var skill: float = (player["a"]["passing"] * 0.6 + player["a"]["vision"] * 0.1 + 0.3 * player["a"]["dribbling"]) if kind == "cross" else player["a"]["passing"] * 0.75 + player["a"]["vision"] * 0.25
+	var error := ((1.0 - skill) * 0.085 + pressure * 0.05 + clampf(body_angle - 0.6, 0.0, 2.0) * 0.03 + (0.035 if options.get("first", false) else 0.0) + (0.02 if distance > 35.0 else 0.0)) * execution
+	if options.get("throwIn", false):
+		error *= 0.5
+	var angle_initial := atan2(target_z - ball["z"], target_x - ball["x"]) + gaussian_value() * error
+	var length_error := 1.0 + gaussian_value() * error * 0.9
+	var horizontal_speed: float
+	var vertical_speed := 0.0
+	var angle := angle_initial
+	var start_height: float = 2.0 if options.get("throwIn", false) else 1.2 if y_from_hands and kind == "ground" else BALL_RADIUS
+	var spin := (gaussian_value() * 1.2 + float(options.get("curl", 0.0))) if kind == "cross" else 0.0
+	if kind == "ground" or kind == "through":
+		var firm: float = lerpf(0.7, 1.3, float(options["power"])) if options.has("power") and not options.get("assistPower", false) else 1.0
+		horizontal_speed = minf(28.0, float(_physics.ground_pass(kind, distance * length_error, firm)["v0"]))
+	else:
+		var flight_time := _physics.loft_time(kind, distance)
+		var loft := _physics.loft_for(ball["x"], start_height, ball["z"],
+			ball["x"] + cos(angle_initial) * distance * length_error,
+			ball["z"] + sin(angle_initial) * distance * length_error, flight_time, spin)
+		horizontal_speed = loft["vh"]
+		vertical_speed = loft["vy"]
+		angle += _angle_difference(float(loft["ang"]), angle_initial)
+		if kind == "cross" and options.get("low", false):
+			vertical_speed *= 0.45
+			horizontal_speed *= 1.12
+	if options.get("throwIn", false):
+		horizontal_speed = minf(horizontal_speed, 17.0 if options.get("long", false) else 13.0)
+	ball["owner"] = null
+	ball["y"] = start_height
+	ball["vx"] = cos(angle) * horizontal_speed
+	ball["vz"] = sin(angle) * horizontal_speed
+	ball["vy"] = vertical_speed
+	ball["spin"] = spin
+	ball["topspin"] = 0.0
+	set_last(player)
+	ball["lastKick"] = {"by": player["id"], "team": player["team"], "t": now, "kind": kind}
+	player["touchCool"] = now + 0.28
+	player["lock"] = now + (0.6 if options.get("throwIn", false) else 0.22)
+	var clip: String = "throw_in" if options.get("throwIn", false) else "pass_first" if options.get("first", false) else "cross" if kind == "cross" else "pass_long" if kind == "long" or kind == "lob" else "pass"
+	player["act"] = {"clip": clip, "t0": now, "t1": now + (0.9 if options.get("throwIn", false) else 0.55), "p": {}}
+	stats[player["team"]]["passes"] += 1
+	player["st"]["passes"] += 1
+	var key_pass: bool = receiver != null and relative_x(player["team"], target_z) > 0.0 and relative_x(player["team"], target_x) > P["L"] * 0.55
+	intended = {"from": player, "to": receiver, "team": player["team"], "t": now, "kind": kind, "x": target_x, "z": target_z, "key": key_pass}
+	if receiver != null:
+		receiver["ai"]["recvT"] = now
+		receiver["ai"]["recvX"] = target_x
+		receiver["ai"]["recvZ"] = target_z
+	snap_offside(player, options.get("throwIn", false) or options.get("set") == "corner" or options.get("set") == "goalkick")
+	fx_add("kick", {"power": horizontal_speed / 28.0})
+	for controller: Dictionary in humans:
+		if controller["player"] == player and receiver != null and receiver["human"] == null:
+			controlled(controller, receiver)
+	if options.get("oneTwo", false) and receiver != null:
+		receiver["ai"]["oneTwo"] = {"back": player, "t": now}
+	return true
+
+func expected_goals(player: Dictionary, x: float, z: float) -> float:
+	var distance := Vector2(goal_x(player["team"]) - x, z).length()
+	var goal_width: float = P["goalHalfW"]
+	var angle_top := atan2(goal_width - z, absf(goal_x(player["team"]) - x))
+	var angle_bottom := atan2(-goal_width - z, absf(goal_x(player["team"]) - x))
+	var angle := absf(angle_top - angle_bottom)
+	var scale := 2.2 if small else 1.0
+	return clampf(1.0 / (1.0 + exp(-(-1.35 - 0.095 * distance * scale + 2.2 * angle))), 0.01, 0.85)
+
+func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
+	var now := time
+	if ball["owner"] != player and not options.get("first", false) and not options.get("set", false):
+		return false
+	var team_index: int = player["team"]
+	var target_goal := goal_x(team_index)
+	var goal_direction := signf(target_goal)
+	var kind: String = "shot" if options.get("kind", "shot") == "shot" else str(options.get("kind", "shot"))
+	var power := clampf(float(options.get("power", 0.7)), 0.0, 1.0)
+	var rival_goalkeeper: Variant = goalkeeper(opponent(team_index))
+	var side: float
+	if float(options.get("dirz", 0.0)) != 0.0 or float(options.get("dirx", 0.0)) != 0.0:
+		if absf(float(options.get("dirz", 0.0))) > 0.25:
+			side = signf(float(options["dirz"]))
+		elif rival_goalkeeper != null:
+			var lateral := float(rival_goalkeeper["z"]) - float(ball["z"]) * 0.2
+			side = -signf(lateral if lateral != 0.0 else 1.0)
+		else:
+			side = 1.0
+	else:
+		if rival_goalkeeper != null:
+			side = -1.0 if float(rival_goalkeeper["z"]) > float(ball["z"]) * 0.15 else 1.0
+		else:
+			side = -1.0 if float(ball["z"]) > 0.0 else 1.0
+	var aim_z := side * float(P["goalHalfW"]) * (0.5 + 0.32 * (float(player["a"]["finishing"]) * 0.6 + float(player["a"]["composure"]) * 0.4))
+	var aim_y := 0.25 if kind == "low" else float(P["goalH"]) * 0.75 if kind == "chip" else float(P["goalH"]) * 0.55 if kind == "placed" else float(P["goalH"]) * (0.25 + power * 0.42)
+	if not options.get("assist", false) and options.get("manualAim") is Dictionary:
+		aim_z = clampf(float(options["manualAim"].get("z", aim_z)), -float(P["goalHalfW"]) - 1.0, float(P["goalHalfW"]) + 1.0)
+	var target_x := target_goal + goal_direction * 0.3
+	var distance := Vector2(target_x - ball["x"], aim_z - ball["z"]).length()
+	var execution := _execution_multiplier(player)
+	var pressure := pressure_on(player)
+	var finishing: float = player["a"]["finishing"] * 0.7 + player["a"]["composure"] * 0.3
+	var body_angle := absf(_angle_difference(atan2(aim_z - ball["z"], target_x - ball["x"]), player["f"]))
+	var speed: float
+	if kind == "chip":
+		speed = clampf(9.0 + distance * 0.35, 10.0, 19.0)
+	elif kind == "placed":
+		speed = 14.0 + power * 8.0
+	elif kind == "low":
+		speed = 15.0 + power * 10.0
+	else:
+		speed = 15.0 + power * 14.0 * (0.8 + 0.2 * float(player["a"]["strength"]))
+	var error := ((1.0 - finishing) * 0.13 + 0.038 + pressure * 0.07 + clampf(body_angle - 0.7, 0.0, 2.0) * 0.05 + (0.035 if options.get("first", false) else 0.0) + (0.05 if float(ball["y"]) > 0.5 else 0.0) + distance * 0.0016 + (-0.01 if kind == "placed" else 0.0)) * execution
+	var vertical_error := error * 1.05 + maxf(0.0, power - 0.8) * 0.38 * (1.2 - finishing)
+	var angle := atan2(aim_z - ball["z"], target_x - ball["x"]) + gaussian_value() * error
+	var flight_time: float
+	if kind == "chip":
+		flight_time = clampf(0.9 + distance / 30.0, 1.0, 1.6)
+		speed = distance / flight_time
+	else:
+		flight_time = distance / speed
+	var target_y := aim_y + gaussian_value() * vertical_error * distance * 0.9
+	var top_spin := -2.0 if kind == "chip" else 0.0 if kind == "low" else 0.8 if kind == "placed" else 2.6 * power
+	var effective_gravity := GRAVITY + top_spin * speed / TRSPhysics.SPIN_REFERENCE_SPEED * (1.0 - 0.3 * minf(flight_time, 1.5))
+	var vertical_speed := (target_y - float(ball["y"])) / flight_time + effective_gravity * flight_time / 2.0
+	if kind == "low":
+		vertical_speed = minf(vertical_speed, 1.5)
+	ball["owner"] = null
+	ball["vx"] = cos(angle) * speed
+	ball["vz"] = sin(angle) * speed
+	ball["vy"] = vertical_speed
+	ball["spin"] = -side * goal_direction * (2.4 + float(player["a"]["dribbling"]) * 1.5) * (1.0 if random_value() < 0.5 else 0.6) if kind == "placed" else gaussian_value() * 0.6
+	ball["topspin"] = top_spin
+	set_last(player)
+	var shot_xg := expected_goals(player, ball["x"], ball["z"])
+	ball["lastKick"] = {"by": player["id"], "team": team_index, "t": now, "kind": "shot", "shot": true, "xg": shot_xg}
+	player["touchCool"] = now + 0.35
+	player["lock"] = now + 0.32
+	var clip: String = "volley" if options.get("first", false) and float(ball["y"]) > 0.45 else "shot_first" if options.get("first", false) else "chip" if kind == "chip" else "shot_placed" if kind == "placed" else "shot_low" if kind == "low" else "shot_power"
+	player["act"] = {"clip": clip, "t0": now, "t1": now + 0.75, "p": {}}
+	stats[team_index]["shots"] += 1
+	player["st"]["shots"] += 1
+	stats[team_index]["xg"] += shot_xg
+	intended = null
+	snap_offside(player)
+	fx_add("kick", {"power": minf(1.0, speed / 30.0), "shot": true})
+	event("shot", {"team": team_index, "pid": player["id"], "xg": shot_xg})
+	if rival_goalkeeper != null:
+		rival_goalkeeper["ai"]["shotT"] = now
+		rival_goalkeeper["ai"]["planned"] = false
+	return true
