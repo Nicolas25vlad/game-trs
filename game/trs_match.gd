@@ -1220,3 +1220,65 @@ func kick_loose(player: Dictionary, speed: float, sliding: bool = false) -> void
 	player["touchCool"] = time + 0.25
 	intended = null
 	fx_add("tackle")
+
+func slide_player(player: Dictionary) -> bool:
+	if player["down"] > time or player["lock"] > time or player["tackleCool"] > time:
+		return false
+	var speed := maxf(float(player["sp"]), 4.5) + 1.2
+	player["vx"] = cos(player["f"]) * speed
+	player["vz"] = sin(player["f"]) * speed
+	player["lock"] = time + 0.85
+	player["down"] = time + 1.35
+	player["tackleCool"] = time + 1.6
+	player["act"] = {"clip": "slide", "t0": time, "t1": time + 1.2, "p": {}}
+	player["sliding"] = {"t0": time, "hit": false}
+	stats[player["team"]]["tackles"] += 1
+	player["st"]["tackles"] += 1
+	return true
+
+func resolve_slide_contacts() -> void:
+	var now := time
+	for player: Dictionary in all_players():
+		var slide_state: Variant = player.get("sliding")
+		if slide_state == null or slide_state["hit"]:
+			continue
+		var elapsed := now - float(slide_state["t0"])
+		if elapsed > 0.7:
+			player["sliding"] = null
+			continue
+		if elapsed < 0.08:
+			continue
+		var front_x: float = player["x"] + cos(player["f"]) * 0.7
+		var front_z: float = player["z"] + sin(player["f"]) * 0.7
+		var ball_distance := Vector2(ball["x"] - front_x, ball["z"] - front_z).length()
+		var carrier: Variant = ball["owner"] if ball["owner"] != null and ball["owner"]["team"] != player["team"] else null
+		var victim: Variant = carrier if carrier != null else nearest_opponent_within(player, 1.05)
+		if ball_distance < 0.95 and ball["y"] < 0.6:
+			slide_state["hit"] = true
+			if victim != null and Vector2(victim["x"] - front_x, victim["z"] - front_z).length() < 0.5 and random_value() < 0.25 + player["a"]["aggression"] * 0.2:
+				foul(player, victim, {"kind": "slide", "sev": 0.5 + player["a"]["aggression"] * 0.3})
+				return
+			stats[player["team"]]["tackleOk"] += 1
+			kick_loose(player, 6.0 + random_value() * 4.0, true)
+			if carrier != null:
+				carrier["lock"] = now + 0.5
+				carrier["act"] = {"clip": "fall_slide", "t0": now, "t1": now + 1.1, "p": {}}
+				carrier["down"] = now + 0.9
+			return
+		if victim != null and Vector2(victim["x"] - front_x, victim["z"] - front_z).length() < 0.55:
+			slide_state["hit"] = true
+			var from_behind := absf(_angle_difference(atan2(player["z"] - victim["z"], player["x"] - victim["x"]), victim["f"])) > 2.2
+			foul(player, victim, {"kind": "slide", "sev": 0.7 + (0.35 if from_behind else 0.0) + player["a"]["aggression"] * 0.25})
+			return
+
+func nearest_opponent_within(player: Dictionary, radius: float) -> Variant:
+	var nearest_player: Variant = null
+	var nearest_distance := radius
+	for opponent: Dictionary in teams[1 - player["team"]]["players"]:
+		if opponent["off"]:
+			continue
+		var distance := Vector2(opponent["x"] - player["x"], opponent["z"] - player["z"]).length()
+		if distance < nearest_distance:
+			nearest_distance = distance
+			nearest_player = opponent
+	return nearest_player

@@ -170,6 +170,31 @@ func _initialize() -> void:
 	_check(tackle_match.stats[0]["tackleOk"] == 1 and tackler["act"]["clip"] == "tackle", "successful tackle increments team statistics and action")
 	_check(carrier["act"]["clip"] == "stumble" and carrier["lock"] == 0.35, "beaten carrier receives source stumble timing")
 
+	var slide_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	_check(slide_match.has_method("slide_player") and slide_match.has_method("resolve_slide_contacts"), "native match exposes source slide actions")
+	if not slide_match.has_method("slide_player") or not slide_match.has_method("resolve_slide_contacts"):
+		quit(1)
+		return
+	var slider: Dictionary = slide_match.teams[0].players[5]
+	var slide_carrier: Dictionary = slide_match.teams[1].players[9]
+	slider["x"] = 0.0
+	slider["z"] = 0.0
+	slider["f"] = 0.0
+	slider["sp"] = 0.0
+	slide_carrier["x"] = 1.05
+	slide_carrier["z"] = 0.0
+	slide_carrier["f"] = PI
+	slide_match.ball["owner"] = slide_carrier
+	slide_match.ball["x"] = 1.3
+	slide_match.ball["z"] = 0.0
+	slide_match.ball["y"] = 0.11
+	_check(slide_match.slide_player(slider), "eligible player starts source slide")
+	_check(slider["vx"] == 5.7 and slider["down"] == 1.35 and slider["tackleCool"] == 1.6, "slide movement and recovery timing match source")
+	slide_match.time = 0.1
+	slide_match.resolve_slide_contacts()
+	_check(slide_match.ball["owner"] == null and is_equal_approx(slide_match.ball["vx"], 6.868028620248238) and is_equal_approx(slide_match.ball["vz"], -1.8561709166633429), "fixed-seed slide contact produces source loose-ball velocity")
+	_check(slide_carrier["act"]["clip"] == "fall_slide" and slide_carrier["down"] == 1.0 and slide_match.stats[0]["tackleOk"] == 1, "slide contact knocks carrier down and records tackle")
+
 	var untouched: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var unowned: Dictionary = untouched.teams[0].players[9]
 	untouched.ball["vx"] = 3.0
