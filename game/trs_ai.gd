@@ -715,7 +715,7 @@ func keeper_react(goalkeeper: Dictionary) -> void:
 	var now: float = world.time
 	var team_index: int = goalkeeper["team"]
 	var kick: Variant = ball["lastKick"]
-	if kick == null or not kick["shot"] or kick["team"] == team_index or ball["owner"] != null:
+	if kick == null or not kick.get("shot", false) or kick["team"] == team_index or ball["owner"] != null:
 		return
 	if world.save != null and world.save["gk"] == goalkeeper and not world.save["done"]:
 		return

@@ -84,6 +84,8 @@ var waitReplay := false
 var pensGoalFlag := false
 var shootoutWait := 0.0
 var highlights: Array = []
+var chargeUI: Variant = null
+var aimHint: Variant = null
 var rec: Dictionary
 var ai: Variant = null
 var gkHolding: Variant = null
@@ -478,6 +480,461 @@ func pick_player_for(controller: Dictionary, force: bool, direction_x: float = 0
 			best = player
 	if best != null:
 		controlled(controller, best)
+
+func step() -> void:
+	if done:
+		return
+	steps += 1
+	time += DT
+	for player: Dictionary in all_players():
+		player["px"] = player["x"]
+		player["pz"] = player["z"]
+		player["pf"] = player["f"]
+	ball["px"] = ball["x"]
+	ball["py"] = ball["y"]
+	ball["pz"] = ball["z"]
+	for official: Dictionary in [ref, ars[0], ars[1]]:
+		official["px"] = official["x"]
+		official["pz"] = official["z"]
+		official["pf"] = official["f"]
+	for controller: Dictionary in humans:
+		apply_human(controller)
+	if ai != null:
+		ai.update(DT)
+	phase_step()
+	var players := all_players()
+	for player: Dictionary in players:
+		if not player["off"]:
+			_physics.move_player(player, ball, P, time, DT, ball["owner"] == player)
+	if phase == "play":
+		_physics.resolve_bodies(players, time)
+	move_officials()
+	ball_step()
+	if phase == "play":
+		contacts()
+		slide_contacts()
+		check_ball()
+		if pens == null or not pens.get("active", false):
+			update_clock()
+			possession()
+	elif phase in ["restart", "kickoff", "dead", "goal"] and pens == null:
+		update_clock(true)
+	_physics.update_fatigue(players, realLen, DT)
+	for player: Dictionary in players:
+		player["view"]["info"]["energy"] = player["stamina"]
+	for controller: Dictionary in humans:
+		controller["prev"] = controller["cmd"].duplicate(true)
+	rec_frame()
+
+func phase_step() -> void:
+	var now: float = time
+	if phase == "dead":
+		if pendingRestart != null and now - stopT > (1.6 if pendingRestart["type"] == "penalty" else 0.7):
+			var next_restart: Dictionary = pendingRestart
+			begin_restart(next_restart)
+			pendingRestart = null
+		return
+	if phase == "goal":
+		if now - stopT > float(opts.get("goalPause", 7.0)) and not waitReplay:
+			kickoff_after_goal()
+		return
+	if phase not in ["restart", "kickoff"]:
+		return
+	if restart == null:
+		return
+	var taker: Variant = restart["taker"]
+	if taker == null or taker["off"]:
+		assign_taker(restart)
+		return
+	var distance := Vector2(taker["x"] - restart["tx"], taker["z"] - restart["tz"]).length()
+	if not restart["ready"]:
+		if distance < 0.5 or now - restart["t"] > 4.5:
+			taker["x"] = restart["tx"]
+			taker["z"] = restart["tz"]
+			taker["vx"] = 0.0
+			taker["vz"] = 0.0
+			restart["ready"] = true
+			restart["readyT"] = now
+			taker["f"] = restart.get("face", taker["f"])
+			place_ball(restart)
+	else:
+		taker["ai"]["tx"] = restart["tx"]
+		taker["ai"]["tz"] = restart["tz"]
+		taker["ai"]["face"] = restart["face"]
+		taker["f"] = restart["face"]
+		if taker["human"] == null and ai != null:
+			var delay: float = 2.0 if restart["type"] == "penalty" else 0.9 if restart["type"] == "kickoff" else 0.55 + random_value() * 0.5
+			if now - restart["readyT"] > delay:
+				ai.take_restart(taker, restart)
+		elif taker["human"] != null and now - restart["readyT"] > 25.0 and ai != null:
+			ai.take_restart(taker, restart)
+
+func apply_human(controller: Dictionary) -> void:
+	var player: Variant = controller["player"]
+	var command: Dictionary = controller.get("cmd", empty_command())
+	var previous: Dictionary = controller.get("prev", empty_command())
+	var now: float = time
+	var pressed := func(action: String) -> bool: return bool(command.get(action, false)) and not bool(previous.get(action, false))
+	var released := func(action: String) -> bool: return not bool(command.get(action, false)) and bool(previous.get(action, false))
+	if phase in ["goal", "break", "fulltime", "dead"]:
+		if player != null:
+			player["ai"]["want"] = null
+		return
+	if player == null or player["off"]:
+		pick_player_for(controller, true)
+		return
+	var direction_x: float = float(command.get("mx", 0.0))
+	var direction_z: float = float(command.get("mz", 0.0))
+	var magnitude := minf(1.0, Vector2(direction_x, direction_z).length())
+	var has_ball: bool = ball["owner"] == player
+	var speeds: Dictionary = _physics.player_speeds(player["a"], player["stamina"])
+	if pressed.call("switch") and not has_ball:
+		pick_player_for(controller, false, direction_x if magnitude > 0.3 else 0.0, direction_z if magnitude > 0.3 else 0.0)
+		return
+	if phase in ["restart", "kickoff"] and restart != null and restart["taker"] == player:
+		var restart_type: String = restart["type"]
+		player["ai"]["want"] = {"vx": 0.0, "vz": 0.0}
+		if not restart["ready"]:
+			return
+		for action: String in ["pass", "shoot", "cross", "through"]:
+			if pressed.call(action):
+				controller["charging"] = {"k": action, "t0": now}
+		var charge: Variant = controller.get("charging")
+		if charge != null and released.call(charge["k"]):
+			var power: float = clampf((now - charge["t0"]) if charge != null else 0.5, 0.0, 1.0)
+			if charge["k"] == "pass":
+				take_restart({"kind": "ground", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "assist": controller["passAssist"]})
+			elif charge["k"] == "shoot":
+				take_restart({"kind": "shot" if restart["type"] == "freekick" else "long", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "placed": bool(command.get("skill", false))})
+			elif charge["k"] == "cross":
+				take_restart({"kind": "cross" if restart["type"] == "corner" else "long", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "long": true, "low": bool(command.get("skill", false))})
+			else:
+				take_restart({"kind": "through", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power})
+			controller["charging"] = null
+		if restart_type in ["penalty", "freekick"]:
+			aimHint = {"x": direction_x, "z": direction_z}
+		return
+	var ball_incoming: bool = intended != null and intended.get("to") == player and ball["owner"] == null
+	if phase != "play":
+		var rest_speed: float = speeds["run"]
+		player["ai"]["want"] = {"vx": direction_x / magnitude * rest_speed * magnitude if magnitude > 0.08 else 0.0, "vz": direction_z / magnitude * rest_speed * magnitude if magnitude > 0.08 else 0.0}
+		return
+	var requested_speed := 0.0
+	if magnitude >= 0.08:
+		requested_speed = speeds["sprint"] if command.get("sprint", false) else speeds["run"] * clampf(magnitude * 1.1, 0.35, 1.0)
+	if command.get("shield", false) and has_ball:
+		requested_speed = minf(requested_speed, 2.2)
+	var want := Vector2(direction_x / magnitude * requested_speed, direction_z / magnitude * requested_speed) if magnitude > 0.08 else Vector2.ZERO
+	if magnitude < 0.08 and not has_ball and ai != null and ball_incoming:
+		var intercept_point: Dictionary = ai.intercept(player)
+		var offset := Vector2(intercept_point["x"] - player["x"], intercept_point["z"] - player["z"])
+		if offset.length() > 0.3:
+			want = offset.normalized() * minf(float(speeds["run"]), offset.length() * 3.0)
+	var carrier: Variant = ball["owner"]
+	if not has_ball and command.get("press", false) and carrier != null and carrier["team"] != player["team"]:
+		var own_goal: float = own_goal_x(player["team"])
+		var angle := atan2(-carrier["z"], own_goal - carrier["x"])
+		var target := Vector2(carrier["x"] + cos(angle) * 1.25, carrier["z"] + sin(angle) * 1.25)
+		var offset := target - Vector2(player["x"], player["z"])
+		var maximum_speed: float = speeds["sprint"] if command.get("sprint", false) else speeds["run"]
+		want = offset.normalized() * minf(maximum_speed, offset.length() * 3.0)
+		player["ai"]["face"] = atan2(carrier["z"] - player["z"], carrier["x"] - player["x"])
+	else:
+		player["ai"]["face"] = null
+	player["ai"]["want"] = {"vx": want.x, "vz": want.y}
+	if command.get("shield", false) and has_ball:
+		shield_player(player)
+	if (pressed.call("gkRush") or pressed.call("through")) and not has_ball and not (carrier != null and carrier["team"] == player["team"]):
+		var keeper_player: Variant = goalkeeper(player["team"])
+		if keeper_player != null and keeper_player["human"] == null:
+			keeper_player["ai"]["rushUntil"] = now + 1.6
+	if pressed.call("support") and ai != null:
+		ai.call_support(player, has_ball)
+	var actions: Array[String] = ["pass", "shoot", "cross", "through"]
+	if has_ball or ball_incoming:
+		for action: String in actions:
+			if pressed.call(action):
+				if command.get("skill", false) and has_ball:
+					var skill_name := "nutmeg" if action == "pass" else "fakeshot" if action == "shoot" else "sombrero" if action == "cross" else "rainbow"
+					dribble_skill(player, skill_name, direction_x, direction_z)
+					controller["skillUsed"] = now
+					controller["charging"] = null
+					return
+				controller["charging"] = {"k": action, "t0": now}
+		if has_ball and pressed.call("skill"):
+			controller["skillPress"] = now
+		if has_ball and released.call("skill") and now - float(controller.get("skillUsed", 0.0)) > 0.3 and now - float(controller.get("skillPress", now)) < 0.35:
+			var skill_name := "stepover" if player["sp"] > 2.5 else "bodyfeint"
+			if magnitude > 0.3:
+				var relative_direction: float = _angle_difference(atan2(direction_z, direction_x), player["f"])
+				if absf(relative_direction) < 0.5:
+					skill_name = "burst"
+				elif absf(relative_direction) > 2.4:
+					skill_name = "drag"
+				elif absf(relative_direction) > 1.6:
+					skill_name = "turn"
+				else:
+					skill_name = "elastico" if player["a"]["dribbling"] > 0.75 and player["sp"] > 3.0 else "cut"
+			dribble_skill(player, skill_name, direction_x, direction_z)
+		var right_stick: Variant = command.get("rs")
+		var previous_right: Variant = controller.get("rsPrev")
+		if right_stick != null and has_ball and Vector2(right_stick["x"], right_stick["z"]).length() > 0.75 and (previous_right == null or Vector2(previous_right["x"], previous_right["z"]).length() < 0.4):
+			var relative_stick: float = _angle_difference(atan2(right_stick["z"], right_stick["x"]), player["f"])
+			var right_skill := "burst" if absf(relative_stick) < 0.6 else "drag" if absf(relative_stick) > 2.5 else "stepover" if player["a"]["dribbling"] > 0.7 else "cut"
+			dribble_skill(player, right_skill, right_stick["x"], right_stick["z"])
+		controller["rsPrev"] = right_stick
+		var charge: Variant = controller.get("charging")
+		if charge != null and released.call(charge["k"]):
+			var action: String = charge["k"]
+			var charge_duration: float = 0.95 if action == "shoot" else 0.8
+			var power := clampf((now - charge["t0"]) / charge_duration, 0.0, 1.0)
+			controller["charging"] = null
+			var options: Dictionary = {"dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "assist": controller["passAssist"]}
+			if not has_ball:
+				var pending_kind := "shot" if action == "shoot" else "pass" if action == "pass" else "cross" if action == "cross" else "through"
+				options["kind"] = pending_kind
+				options["t"] = now
+				player["pending"] = options
+				return
+			if action == "pass":
+				pass_ball(player, options.merged({"kind": "ground", "oneTwo": command.get("support", false)}, true))
+			elif action == "through":
+				pass_ball(player, options.merged({"kind": "through"}, true))
+			elif action == "cross":
+				var is_wide: bool = absf(player["z"]) > P["W"] * 0.45 and relative_x(player["team"], player["x"]) > P["L"] * 0.35
+				pass_ball(player, options.merged({"kind": "cross" if is_wide else "lob", "low": command.get("skill", false)}, true))
+			else:
+				var shot_kind := "placed" if command.get("skill", false) else "chip" if command.get("shield", false) else "shot"
+				var shot_options := options.merged({"kind": shot_kind}, true)
+				shot_options["assist"] = controller["shotAssist"]
+				shoot_ball(player, shot_options)
+		charge = controller.get("charging")
+		chargeUI = {"k": charge["k"], "v": clampf((now - charge["t0"]) / (0.95 if charge["k"] == "shoot" else 0.8), 0.0, 1.0), "side": controller["ti"]} if charge != null else null
+	else:
+		controller["charging"] = null
+		if pressed.call("tackle") or pressed.call("cross"):
+			tackle_player(player)
+		if pressed.call("shoot"):
+			slide_player(player)
+		if pressed.call("pass") and player["team"] == ball["lastTeam"] and ball["owner"] == null:
+			player["pending"] = {"kind": "pass", "t": now, "dirx": direction_x, "dirz": direction_z, "power": 0.5, "assist": true}
+
+
+func ball_incoming(player: Dictionary) -> bool:
+	return intended != null and intended.get("to") == player and ball["owner"] == null
+
+func ball_step() -> void:
+	ball["cross"] = null
+	if ball["frozen"]:
+		return
+	var owner: Variant = ball["owner"]
+	if owner != null:
+		_physics.dribble_ball(ball, owner, time, phase, gkHolding == owner, DT)
+		ball["heading"] = owner["f"]
+	else:
+		_physics.step_free_ball(ball, P, DT)
+
+func move_officials() -> void:
+	var ball_x: float = ball["x"]
+	var ball_z: float = ball["z"]
+	var target_x: float = clampf(ball_x - 3.2 * signf(ball_x if ball_x != 0.0 else 1.0), -P["L"] + 8.0, P["L"] - 8.0)
+	var target_z: float = clampf(ball_z * 0.5 - 5.0 * signf(ball_z if ball_z != 0.0 else 1.0) + (-6.0 if ball_z > 0.0 else 6.0), -P["W"] + 4.0, P["W"] - 4.0)
+	_go_to(ref, target_x, target_z, 6.0 if phase == "play" else 4.0)
+	for index in range(2):
+		var assistant: Dictionary = ars[index]
+		var half: float = -1.0 if index == 0 else 1.0
+		var line := offside_line(half)
+		var assistant_target: float = clampf(line, -P["L"] if half < 0.0 else 0.0, 0.0 if half < 0.0 else P["L"])
+		_go_to(assistant, assistant_target, assistant["z"], 6.5)
+	for official: Dictionary in [ref, ars[0], ars[1]]:
+		official["f"] = atan2(official["vz"], official["vx"]) if official["sp"] > 0.5 else atan2(ball_z - official["z"], ball_x - official["x"])
+		var action: Variant = official.get("act")
+		if action != null and time > action["t1"]:
+			official["act"] = null
+
+func offside_line(half: float) -> float:
+	var defending_team := 1 if teams[0]["dir"] == half else 0
+	var positions: Array[float] = []
+	for defender: Dictionary in on_pitch(defending_team):
+		positions.append(defender["x"] * half)
+	positions.sort()
+	positions.reverse()
+	var second_last: float = positions[1] if positions.size() > 1 else 0.0
+	return half * maxf(maxf(second_last, ball["x"] * half), 0.0)
+
+func _go_to(official: Dictionary, target_x: float, target_z: float, maximum_speed: float) -> void:
+	var dx: float = target_x - official["x"]
+	var dz: float = target_z - official["z"]
+	var distance := Vector2(dx, dz).length()
+	var speed := 0.0 if distance < 0.4 else minf(maximum_speed, distance * 1.5)
+	var wanted_x: float = dx / distance * speed if distance > 0.0 else 0.0
+	var wanted_z: float = dz / distance * speed if distance > 0.0 else 0.0
+	var blend := minf(1.0, DT * 3.0)
+	official["vx"] += (wanted_x - official["vx"]) * blend
+	official["vz"] += (wanted_z - official["vz"]) * blend
+	official["x"] += official["vx"] * DT
+	official["z"] += official["vz"] * DT
+	official["sp"] = Vector2(official["vx"], official["vz"]).length()
+	official["dist"] += official["sp"] * DT
+
+func possession() -> void:
+	var team_index: int = ball["owner"]["team"] if ball["owner"] != null else ball["lastTeam"]
+	if team_index >= 0:
+		stats[team_index]["poss"] += DT
+	if gkHolding != null and ball["owner"] == gkHolding and time - gkHoldT > 6.0 and ai != null:
+		ai.gk_distribute(gkHolding, true)
+
+func slide_contacts() -> void:
+	for player: Dictionary in all_players():
+		var sliding: Variant = player.get("sliding")
+		if sliding == null or sliding["hit"]:
+			continue
+		if time - sliding["t0"] > 0.7:
+			player["sliding"] = null
+			continue
+		if time - sliding["t0"] < 0.08:
+			continue
+		var foot_x: float = player["x"] + cos(player["f"]) * 0.7
+		var foot_z: float = player["z"] + sin(player["f"]) * 0.7
+		var ball_distance := Vector2(ball["x"] - foot_x, ball["z"] - foot_z).length()
+		var carrier: Variant = ball["owner"]
+		var opponent_carrier: Variant = carrier if carrier != null and carrier["team"] != player["team"] else null
+		var victim: Variant = opponent_carrier if opponent_carrier != null else nearest_opponent_within(player, 1.05)
+		if ball_distance < 0.95 and ball["y"] < 0.6:
+			sliding["hit"] = true
+			if victim != null and Vector2(victim["x"] - foot_x, victim["z"] - foot_z).length() < 0.5 and random_value() < 0.25 + player["a"]["aggression"] * 0.2:
+				foul(player, victim, {"kind": "slide", "sev": 0.5 + player["a"]["aggression"] * 0.3})
+				return
+			stats[player["team"]]["tackleOk"] += 1
+			kick_loose(player, 6.0 + random_value() * 4.0, true)
+			if opponent_carrier != null:
+				opponent_carrier["lock"] = time + 0.5
+				opponent_carrier["act"] = {"clip": "fall_slide", "t0": time, "t1": time + 1.1, "p": {}}
+				opponent_carrier["down"] = time + 0.9
+			return
+		if victim != null and Vector2(victim["x"] - foot_x, victim["z"] - foot_z).length() < 0.55:
+			sliding["hit"] = true
+			var from_behind: bool = absf(_angle_difference(atan2(player["z"] - victim["z"], player["x"] - victim["x"]), victim["f"])) > 2.2
+			foul(player, victim, {"kind": "slide", "sev": 0.7 + (0.35 if from_behind else 0.0) + player["a"]["aggression"] * 0.25})
+			return
+
+func check_ball() -> void:
+	var length: float = P["L"]
+	var width: float = P["W"]
+	if pens != null and pens.get("active", false):
+		var crossing: Dictionary = ball["cross"] if ball["cross"] != null else ball
+		if absf(ball["x"]) > length + BALL_RADIUS and absf(crossing["z"]) < P["goalHalfW"] and crossing["y"] < P["goalH"] and not pensGoalFlag:
+			pensGoalFlag = true
+			ball["inNet"] = true
+			fx_add("goal", {"side": teams[(pens["first"] + pens["next"]) % 2]["side"], "at": [ball["x"], ball["y"], ball["z"]]})
+			fx_add("net", {"at": [ball["x"], ball["y"], ball["z"]]})
+		return
+	if advantage != null and time - advantage["t"] > 3.5:
+		advantage = null
+	if absf(ball["z"]) > width + BALL_RADIUS and absf(ball["x"]) <= length + BALL_RADIUS:
+		var team_index := 0 if ball["lastTeam"] < 0 else opponent(ball["lastTeam"])
+		stop_play({"type": "throw", "team": team_index, "x": clampf(ball["x"], -length + 0.5, length - 0.5), "z": signf(ball["z"]) * width, "reason": "Lateral (com os pés)" if kickIn else "Lateral"})
+		return
+	if absf(ball["x"]) <= length + BALL_RADIUS:
+		return
+	var end_sign := signf(ball["x"])
+	var defending_team: int = 1 if teams[0]["dir"] == end_sign else 0
+	var crossing: Dictionary = ball["cross"] if ball["cross"] != null else ball
+	if absf(crossing["z"]) < P["goalHalfW"] and crossing["y"] < P["goalH"]:
+		if not goalLock:
+			score_goal(opponent(defending_team))
+		return
+	if ball["lastTeam"] == defending_team:
+		stop_play({"type": "corner", "team": opponent(defending_team), "x": end_sign * length, "z": signf(ball["z"]) * width, "reason": "Escanteio"})
+	else:
+		stop_play({"type": "goalkick", "team": defending_team, "x": end_sign * (length - P.get("sixDepth", 5.5)), "z": signf(ball["z"] if ball["z"] != 0.0 else 1.0) * P.get("sixHalfW", 9.16) * 0.6, "reason": "Tiro de meta"})
+	var last_kick: Variant = ball["lastKick"]
+	if last_kick != null and last_kick.get("shot", false) and time - last_kick["t"] < 3.0:
+		event("miss", {"team": last_kick["team"], "pid": last_kick["by"]})
+
+func score_goal(team_index: int) -> void:
+	ball["inNet"] = true
+	score[team_index] += 1
+	stats[team_index]["goals"] += 1
+	var last_player: Variant = ball["last"]
+	var own_goal: bool = last_player != null and last_player["team"] != team_index
+	var scorer: Variant = last_player
+	var assist: Variant = null
+	if not own_goal and last_player != null:
+		var previous_pass: Variant = last_player.get("lastPassFrom")
+		if previous_pass != null and previous_pass["team"] == team_index and time - float(last_player.get("lastPassT", 0.0)) < 12.0:
+			assist = previous_pass
+	if scorer != null and not own_goal:
+		scorer["st"]["goals"] += 1
+		scorer["st"]["onT"] += 1
+		stats[team_index]["onTarget"] += 1
+	if assist != null:
+		assist["st"]["assists"] += 1
+	var score_event := event("goal", {"team": team_index, "pid": scorer["id"] if scorer != null else null, "own": own_goal, "assist": assist["id"] if assist != null else null, "score": score.duplicate()})
+	lastGoal = {"team": team_index, "scorer": scorer, "own": own_goal, "assist": assist, "t": time, "ev": score_event, "x": ball["x"]}
+	fx_add("goal", {"side": teams[team_index]["side"], "at": [ball["x"], ball["y"], ball["z"]]})
+	fx_add("net", {"at": [ball["x"], ball["y"], ball["z"]]})
+	fx_add("whistle")
+	phase = "goal"
+	stopT = time
+	ball["owner"] = null
+	intended = null
+	offsideSnap = null
+	advantage = null
+	pendingCards.clear()
+	highlights.append({"type": "goal", "t": time, "ev": score_event})
+	if ai != null:
+		ai.celebrate(team_index, scorer if scorer != null and not own_goal else null)
+	stoppage += 45.0
+
+func rec_actors() -> Array:
+	var key_parts: PackedStringArray = []
+	for team: Dictionary in teams:
+		var player_ids := PackedStringArray()
+		for player: Dictionary in team["players"]:
+			player_ids.append(str(player["id"]))
+		key_parts.append(",".join(player_ids))
+	var key := "|".join(key_parts)
+	if rec.get("listKey") != key:
+		var actors: Array = teams[0]["players"].duplicate()
+		actors.append_array(teams[1]["players"])
+		actors.append(ref)
+		actors.append_array(ars)
+		rec["actors"] = actors
+		rec["listKey"] = key
+		var positions := PackedFloat32Array()
+		positions.resize(int(rec["N"]) * actors.size() * 5)
+		rec["pos"] = positions
+		rec["count"] = 0
+	return rec["actors"]
+
+func rec_frame() -> void:
+	var actors := rec_actors()
+	var index: int = rec["i"]
+	var count: int = actors.size()
+	var positions: PackedFloat32Array = rec["pos"]
+	var actions: Array = []
+	for actor_index in range(count):
+		var actor: Dictionary = actors[actor_index]
+		var offset := (index * count + actor_index) * 5
+		positions[offset] = actor["x"]
+		positions[offset + 1] = actor["z"]
+		positions[offset + 2] = actor["f"]
+		positions[offset + 3] = -1.0 if actor["off"] else actor["sp"]
+		positions[offset + 4] = actor["dist"]
+		actions.append(actor["act"])
+	rec["pos"] = positions
+	var ball_offset := index * 6
+	rec["ball"][ball_offset] = ball["x"]
+	rec["ball"][ball_offset + 1] = ball["y"]
+	rec["ball"][ball_offset + 2] = ball["z"]
+	rec["ball"][ball_offset + 3] = ball["heading"]
+	rec["ball"][ball_offset + 4] = ball["roll"]
+	rec["ball"][ball_offset + 5] = 0.0
+	rec["acts"][index] = actions
+	rec["time"][index] = time
+	rec["i"] = (index + 1) % int(rec["N"])
+	rec["count"] = mini(int(rec["N"]), int(rec["count"]) + 1)
 
 func rec_init() -> void:
 	var capacity := roundi(RECORD_SECONDS / DT)
