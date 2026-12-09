@@ -83,6 +83,39 @@ func _initialize() -> void:
 	_check(interceptor["st"]["inter"] == 1 and turnover_match.intended == null, "opponent pass interception is credited and clears intent")
 	_check(turnover_match.events.back()["type"] == "turnover" and turnover_match.advantage["kept"], "possession change records turnover and advantage")
 
+	var contact_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	_check(contact_match.has_method("contacts"), "native match exposes source ball-contact search")
+	if not contact_match.has_method("contacts"):
+		quit(1)
+		return
+	var first_touch: Dictionary = contact_match.teams[0].players[9]
+	for player: Dictionary in contact_match.all_players():
+		player["x"] = -30.0 if player["team"] == 0 else 30.0
+		player["z"] = float(player["slot"]) * 2.0
+	first_touch["x"] = 0.0
+	first_touch["z"] = 0.0
+	first_touch["f"] = 0.0
+	first_touch["vx"] = 0.0
+	first_touch["vz"] = 0.0
+	contact_match.ball["x"] = 0.7
+	contact_match.ball["z"] = 0.0
+	contact_match.ball["y"] = 0.11
+	contact_match.ball["vx"] = 0.4
+	contact_match.ball["lastTeam"] = -1
+	contact_match.phase = "play"
+	contact_match.restart = null
+	contact_match.contacts()
+	_check(contact_match.ball["owner"] == first_touch and contact_match.ball["lastTeam"] == 0, "free ball within player reach produces source first touch")
+
+	var violation_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	var flagged_player: Dictionary = violation_match.teams[0].players[9]
+	var kick_player: Dictionary = violation_match.teams[0].players[7]
+	violation_match.offsideSnap = {"team": 0, "ids": {flagged_player["id"]: true}, "from": kick_player, "t": 0.0, "x": 10.0}
+	violation_match.ball["lastTeam"] = 0
+	violation_match.touch_ball(flagged_player)
+	_check(violation_match.stats[0]["offsides"] == 1 and violation_match.phase == "dead", "offside player touch stops play")
+	_check(violation_match.pendingRestart["type"] == "freekick" and violation_match.pendingRestart["team"] == 1, "offside awards indirect restart to defenders")
+
 	var shot_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	_check(shot_match.has_method("shoot_ball"), "native match exposes source shot action")
 	if not shot_match.has_method("shoot_ball"):
@@ -102,6 +135,19 @@ func _initialize() -> void:
 	_check(is_equal_approx(shot_match.ball["vy"], 15.520306432871582) and is_equal_approx(shot_match.ball["topspin"], 1.69), "shot elevation and topspin match official source")
 	_check(shot_match.ball["lastKick"]["shot"] and is_equal_approx(shot_match.ball["lastKick"]["xg"], 0.01), "shot metadata and expected-goal value are recorded")
 	_check(shot_match.stats[0]["shots"] == 1 and shooter["act"]["clip"] == "shot_power", "shot statistics and animation state update")
+
+	var header_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	var header_player: Dictionary = header_match.teams[0].players[9]
+	header_player["x"] = 40.0
+	header_player["z"] = 0.0
+	header_player["f"] = 0.0
+	header_match.ball["x"] = 40.0
+	header_match.ball["z"] = 0.0
+	header_match.ball["y"] = 2.0
+	header_match.header_ball(header_player, {"kind": "shot"})
+	_check(is_equal_approx(header_match.ball["vx"], 14.9395301066397) and is_equal_approx(header_match.ball["vz"], 3.1692939580931925), "header-shot trajectory matches official source")
+	_check(is_equal_approx(header_match.ball["vy"], 2.6675995147133285) and header_match.ball["lastKick"]["header"], "header height and shot metadata match source")
+	_check(header_player["act"]["clip"] == "jump_header" and header_player["lock"] == 0.45, "header action timing matches source")
 
 	var untouched: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var unowned: Dictionary = untouched.teams[0].players[9]
