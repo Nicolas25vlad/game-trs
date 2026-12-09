@@ -165,6 +165,7 @@ func _init(home: Dictionary, away: Dictionary, options: Dictionary = {}) -> void
 	gkHolding = null
 	gkHoldT = 0.0
 	rec_init()
+	ai = TRSAI.new(self)
 	setup_kickoff(0, true)
 
 func make_team(club: Dictionary, side: String, team_index: int) -> Dictionary:
@@ -925,7 +926,10 @@ func touch_ball(player: Dictionary) -> void:
 			parry(player)
 		return
 	if ball["y"] > 1.15 and not player["gk"]:
-		header_ball(player, {"kind": "header", "power": 0.6, "dirx": 0.0, "dirz": 0.0})
+		if ai != null and player["human"] == null:
+			ai.header_decision(player)
+		else:
+			header_ball(player, {"kind": "header", "power": 0.6, "dirx": 0.0, "dirz": 0.0})
 		return
 	var control_limit: float = 8.0 + player["a"]["ballControl"] * 12.0
 	if relative_velocity > control_limit and random_value() < clampf((relative_velocity - control_limit) / 10.0, 0.0, 0.85):
@@ -1446,6 +1450,8 @@ func begin_restart(restart_info: Dictionary) -> void:
 	ball["vy"] = 0.0
 	ball["vz"] = 0.0
 	ball["frozen"] = true
+	if ai != null:
+		ai.set_piece(restart_info)
 	if restart_info["type"] == "penalty":
 		event("penalty", {"team": restart_info["team"]})
 	for controller: Dictionary in humans:
