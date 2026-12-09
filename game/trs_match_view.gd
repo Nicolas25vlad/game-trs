@@ -1,0 +1,571 @@
+extends Node3D
+class_name TRSMatchView
+
+const HOME_ID := "br-flamengo"
+const AWAY_ID := "br-corinthians"
+const MATCH_MINUTES := 10.0
+const ARENA_BLUE := Color("#215a92")
+const ARENA_BLUE_LIGHT := Color("#2d6aa6")
+const ARENA_YELLOW := Color("#f2bd3a")
+const CONCRETE := Color("#9aa6ad")
+const WHITE := Color(0.95, 0.97, 0.95)
+
+var match_state: TRSMatch
+var human_controller: Dictionary
+var actor_nodes: Dictionary = {}
+var materials: Dictionary = {}
+var visual_meshes: Dictionary = {}
+var ball_node: Node3D
+var camera: Camera3D
+var hud: Label
+var _camera_ready := false
+var camera_target := Vector3.ZERO
+
+func _ready() -> void:
+	var catalog: Dictionary = TRSData.new().load_catalog()
+	var clubs: Array = catalog.get("clubs", [])
+	var home := _club_by_id(clubs, HOME_ID)
+	var away := _club_by_id(clubs, AWAY_ID)
+	if home.is_empty() or away.is_empty():
+		push_error("Native match launch clubs are missing from the pinned TRS catalog.")
+		set_process(false)
+		set_physics_process(false)
+		return
+	match_state = TRSMatch.new(home, away, {"minutes": MATCH_MINUTES, "mode": "pro"})
+	human_controller = match_state.add_human({"id": "local-1", "side": "home"})
+	_build_environment()
+	_build_actors()
+	_build_ball()
+	_build_camera()
+	_build_hud()
+	_sync_actors(1.0)
+	_sync_ball(1.0)
+	_update_hud()
+
+func _physics_process(_delta: float) -> void:
+	if match_state == null or match_state.done:
+		return
+	match_state.set_command(human_controller["id"], _read_local_command())
+	match_state.step()
+
+func _process(_delta: float) -> void:
+	if match_state == null:
+		return
+	var alpha := Engine.get_physics_interpolation_fraction()
+	_sync_actors(alpha)
+	_sync_ball(alpha)
+	_update_camera(_delta)
+	_update_hud()
+
+func _read_local_command() -> Dictionary:
+	var screen_x := Input.get_axis("move_left", "move_right")
+	var screen_y := Input.get_axis("move_up", "move_down")
+	var eye := camera.global_position
+	var target: Vector3 = eye + camera.global_transform.basis.z * -1.0
+	var forward_x := target.x - eye.x
+	var forward_z := target.z - eye.z
+	var forward_length := Vector2(forward_x, forward_z).length()
+	if forward_length > 0.0001:
+		forward_x /= forward_length
+		forward_z /= forward_length
+	else:
+		forward_x = 0.0
+		forward_z = -1.0
+	var right_x := -forward_z
+	var right_z := forward_x
+	var world_x := right_x * screen_x - forward_x * screen_y
+	var world_z := right_z * screen_x - forward_z * screen_y
+	var pass_pressed := Input.is_action_pressed("pass")
+	var tackle_pressed := Input.is_action_pressed("tackle")
+	return {
+		"mx": world_x, "mz": world_z,
+		"sprint": Input.is_action_pressed("sprint"),
+		"pass": pass_pressed, "shoot": Input.is_action_pressed("shoot"),
+		"cross": Input.is_action_pressed("cross"), "through": Input.is_action_pressed("through"),
+		"tackle": tackle_pressed, "press": pass_pressed or tackle_pressed,
+		"switch": Input.is_action_pressed("switch_player"),
+		"skill": Input.is_action_pressed("skill"), "support": Input.is_action_pressed("support"),
+		"shield": tackle_pressed, "gkRush": Input.is_action_pressed("through"),
+		"pause": Input.is_action_pressed("pause"), "rs": null
+	}
+
+func _club_by_id(clubs: Array, identifier: String) -> Dictionary:
+	for club: Dictionary in clubs:
+		if club.get("id") == identifier:
+			return club
+	return {}
+
+func _build_environment() -> void:
+	var world_environment := WorldEnvironment.new()
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color(0.05, 0.09, 0.13)
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.36, 0.42, 0.48)
+	environment.ambient_light_energy = 0.75
+	world_environment.environment = environment
+	add_child(world_environment)
+	var sun := DirectionalLight3D.new()
+	sun.name = "ArenaSun"
+	sun.light_color = Color(0.78, 0.86, 1.0)
+	sun.light_energy = 1.04
+	sun.shadow_enabled = true
+	add_child(sun)
+	sun.look_at(Vector3(0.42, -0.82, -0.38), Vector3.UP)
+	var field := Node3D.new()
+	field.name = "Field"
+	add_child(field)
+	_build_pitch(field)
+	_build_arena(field)
+
+func _build_pitch(field: Node3D) -> void:
+	_add_box(field, "Ground", Vector3(0, -0.31, 0), Vector3(220, 0.6, 180), Color("#132a2f"))
+	_add_box(field, "OuterGrass", Vector3(0, -0.015, 0), Vector3(122, 0.03, 82), Color("#2a6a42"))
+	var grass := SurfaceTool.new()
+	grass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for x_index in range(12):
+		for z_index in range(8):
+			var x0 := -58.0 + x_index * 116.0 / 12.0
+			var x1 := x0 + 116.0 / 12.0
+			var z0 := -38.0 + z_index * 76.0 / 8.0
+			var z1 := z0 + 76.0 / 8.0
+			_add_quad(grass, [Vector3(x0, 0.0, z0), Vector3(x0, 0.0, z1), Vector3(x1, 0.0, z1), Vector3(x1, 0.0, z0)], Color(0.2, 0.5, 0.27))
+	_add_surface(field, "PlayingSurface", grass, true)
+	var lines := SurfaceTool.new()
+	lines.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_add_line(lines, Vector2(-54, -34), Vector2(54, -34))
+	_add_line(lines, Vector2(54, -34), Vector2(54, 34))
+	_add_line(lines, Vector2(54, 34), Vector2(-54, 34))
+	_add_line(lines, Vector2(-54, 34), Vector2(-54, -34))
+	_add_line(lines, Vector2(0, -34), Vector2(0, 34))
+	_add_arc(lines, Vector2.ZERO, 9.15, 0.0, TAU, 64)
+	_add_arc(lines, Vector2.ZERO, 0.18, 0.0, TAU, 12)
+	for side in [-1.0, 1.0]:
+		var goal_x: float = side * 54.0
+		_add_line(lines, Vector2(goal_x, -20.16), Vector2(goal_x - side * 16.5, -20.16))
+		_add_line(lines, Vector2(goal_x - side * 16.5, -20.16), Vector2(goal_x - side * 16.5, 20.16))
+		_add_line(lines, Vector2(goal_x - side * 16.5, 20.16), Vector2(goal_x, 20.16))
+		_add_line(lines, Vector2(goal_x, -9.16), Vector2(goal_x - side * 5.5, -9.16))
+		_add_line(lines, Vector2(goal_x - side * 5.5, -9.16), Vector2(goal_x - side * 5.5, 9.16))
+		_add_line(lines, Vector2(goal_x - side * 5.5, 9.16), Vector2(goal_x, 9.16))
+		_add_arc(lines, Vector2(goal_x - side * 11.0, 0.0), 0.16, 0.0, TAU, 10)
+		var arc_angle := acos(5.5 / 9.15)
+		_add_arc(lines, Vector2(goal_x - side * 11.0, 0.0), 9.15, PI - arc_angle if side > 0.0 else -arc_angle, PI + arc_angle if side > 0.0 else arc_angle, 24)
+		for corner_z in [-34.0, 34.0]:
+			_add_arc(lines, Vector2(goal_x, corner_z), 1.0, _corner_start(side, corner_z), _corner_end(side, corner_z), 10)
+	_add_surface(field, "FieldMarkings", lines, true)
+	_build_goals(field)
+
+func _corner_start(side: float, corner_z: float) -> float:
+	if side > 0.0:
+		return PI if corner_z > 0.0 else PI * 0.5
+	return -PI * 0.5 if corner_z > 0.0 else 0.0
+
+func _corner_end(side: float, corner_z: float) -> float:
+	if side > 0.0:
+		return PI * 1.5 if corner_z > 0.0 else PI
+	return 0.0 if corner_z > 0.0 else PI * 0.5
+
+func _add_arc(surface: SurfaceTool, center: Vector2, radius: float, start: float, end: float, segments: int) -> void:
+	for index in range(segments):
+		var a := start + (end - start) * index / segments
+		var b := start + (end - start) * (index + 1) / segments
+		_add_line(surface, center + Vector2(cos(a), sin(a)) * radius, center + Vector2(cos(b), sin(b)) * radius)
+
+func _add_line(surface: SurfaceTool, a: Vector2, b: Vector2, width := 0.12) -> void:
+	var direction := b - a
+	var normal := Vector2(-direction.y, direction.x).normalized() * width * 0.5
+	_add_quad(surface, [Vector3(a.x + normal.x, 0.012, a.y + normal.y), Vector3(b.x + normal.x, 0.012, b.y + normal.y), Vector3(b.x - normal.x, 0.012, b.y - normal.y), Vector3(a.x - normal.x, 0.012, a.y - normal.y)], WHITE)
+
+func _add_quad(surface: SurfaceTool, points: Array[Vector3], color: Color) -> void:
+	for index in [0, 1, 2, 0, 2, 3]:
+		surface.set_color(color)
+		surface.set_normal(Vector3.UP)
+		surface.add_vertex(points[index])
+
+func _add_surface(parent: Node3D, node_name: String, surface: SurfaceTool, vertex_color: bool) -> void:
+	var mesh_instance := MeshInstance3D.new()
+	mesh_instance.name = node_name
+	mesh_instance.mesh = surface.commit()
+	var material := StandardMaterial3D.new()
+	material.vertex_color_use_as_albedo = vertex_color
+	material.albedo_color = Color.WHITE
+	material.roughness = 0.95
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh_instance.material_override = material
+	parent.add_child(mesh_instance)
+
+func _build_goals(field: Node3D) -> void:
+	for side in [-1.0, 1.0]:
+		var goal_x: float = side * 54.0
+		var back_x: float = goal_x + side * 2.2
+		for z: float in [-3.66, 3.66]:
+			_add_bar(field, Vector3(goal_x, 0.0, z), Vector3(goal_x, 2.44, z), 0.06, WHITE)
+			_add_bar(field, Vector3(goal_x, 2.44, z), Vector3(back_x, 2.0, z), 0.025, Color("#c9d4d8"))
+			_add_bar(field, Vector3(back_x, 0.0, z), Vector3(back_x, 2.0, z), 0.025, Color("#c9d4d8"))
+		_add_bar(field, Vector3(goal_x, 2.44, -3.72), Vector3(goal_x, 2.44, 3.72), 0.06, WHITE)
+		_add_bar(field, Vector3(back_x, 2.0, -3.66), Vector3(back_x, 2.0, 3.66), 0.025, Color("#c9d4d8"))
+		for line_index in range(27):
+			var z := lerpf(-3.66, 3.66, float(line_index) / 26.0)
+			_add_bar(field, Vector3(back_x, 0.0, z), Vector3(back_x, 2.0, z), 0.009, WHITE)
+			var y := 2.44 - 0.44 * absf(z) / 3.66
+			_add_bar(field, Vector3(goal_x, y, z), Vector3(back_x, 2.0, z), 0.009, WHITE)
+		for z: float in [-3.66, 3.66]:
+			for index in range(8):
+				var y0 := 2.44 * index / 8.0
+				var y1 := 2.44 * (index + 1) / 8.0
+				var depth0: float = (y0 / 2.44) * 2.2 * side
+				var depth1: float = (y1 / 2.44) * 2.2 * side
+				_add_bar(field, Vector3(goal_x + depth0, y0, z), Vector3(goal_x + depth1, y1, z), 0.009, WHITE)
+		for corner_z in [-34.0, 34.0]:
+			_add_bar(field, Vector3(goal_x, 0.0, corner_z), Vector3(goal_x, 1.55, corner_z), 0.025, WHITE)
+
+func _build_arena(field: Node3D) -> void:
+	for side in [-1.0, 1.0]:
+		for row in range(14):
+			var y := 0.9 + row * 0.62
+			var z: float = side * (40.2 + row * 0.95)
+			var color := ARENA_YELLOW if row % 6 == 5 else ARENA_BLUE if row % 2 == 1 else ARENA_BLUE_LIGHT
+			_add_box(field, "LowerStand", Vector3(0, y, z), Vector3(118, 0.62, 0.95), color * 0.92)
+			_add_box(field, "SeatRow", Vector3(0, y + 0.33, z - side * 0.285), Vector3(118, 0.05, 0.209), color.lightened(0.18))
+		_add_box(field, "LowerConcourse", Vector3(0, 9.7, side * 55.2), Vector3(120, 0.6, 3.2), CONCRETE)
+		for row in range(12):
+			var y := 11.0 + row * 0.72
+			var z: float = side * (57.5 + row * 1.05)
+			var color := ARENA_YELLOW if row % 6 == 5 else ARENA_BLUE if row % 2 == 1 else ARENA_BLUE_LIGHT
+			_add_box(field, "UpperStand", Vector3(0, y, z), Vector3(124, 0.72, 1.05), color * 0.92)
+		for row in range(13):
+			var x: float = side * (61.5 + row * 0.95)
+			var color := ARENA_YELLOW if row % 6 == 5 else ARENA_BLUE if row % 2 == 1 else ARENA_BLUE_LIGHT
+			_add_box(field, "EndStand", Vector3(x, 0.9 + row * 0.62, 0), Vector3(0.95, 0.62, 76), color * 0.92)
+		_add_box(field, "ArenaRoof", Vector3(0, 22.5, side * 65.5), Vector3(140, 0.5, 13), Color("#24527e"))
+		_add_box(field, "RoofTrim", Vector3(0, 22.8, side * 65.5), Vector3(140, 0.15, 13.2), Color("#a8c2d2"))
+		_add_box(field, "RoofStripe", Vector3(0, 23.6, side * 59.1), Vector3(140, 1.2, 0.4), ARENA_YELLOW)
+		for beam_index in range(8):
+			var x := -63.0 + beam_index * 18.0
+			_add_bar(field, Vector3(x, 10, side * 71), Vector3(x, 22.4, side * 71.5), 0.35, CONCRETE)
+			_add_bar(field, Vector3(x, 22.4, side * 59.2), Vector3(x, 22.4, side * 71.5), 0.22, CONCRETE)
+			_add_bar(field, Vector3(x, 22.4, side * 59.2), Vector3(x, 25.5, side * 65.5), 0.18, CONCRETE)
+			_add_bar(field, Vector3(x, 25.5, side * 65.5), Vector3(x, 22.4, side * 71.5), 0.18, CONCRETE)
+	for sign_x in [-1.0, 1.0]:
+		for sign_z in [-1.0, 1.0]:
+			for row in range(10):
+				_add_box(field, "ArenaCorner", Vector3(sign_x * (62 + row * 0.6), 1 + row * 0.62, sign_z * (43 + row * 0.6)), Vector3(5.5, 0.62, 5.5), ARENA_YELLOW if row % 5 == 4 else ARENA_BLUE)
+	for side in [-1.0, 1.0]:
+		_add_box(field, "TechnicalBench", Vector3(side * 10, 0.55, -39.4), Vector3(9, 1.1, 1.6), Color("#1b3647"))
+		_add_box(field, "BenchRoof", Vector3(side * 10, 1.18, -39.6), Vector3(9.4, 0.12, 2.1), Color("#9fd0ff"))
+		_add_box(field, "BenchSeat", Vector3(side * 10, 0.35, -39.1), Vector3(8.6, 0.5, 0.6), Color("#c74b3b"))
+	_add_box(field, "Tunnel", Vector3(0, 1.2, -41.5), Vector3(6, 2.4, 4), Color("#162a35"))
+	_add_box(field, "TunnelSign", Vector3(0, 2.5, -40.6), Vector3(6.6, 0.3, 2.4), ARENA_YELLOW)
+	for x in [-80.0, 80.0]:
+		for z in [-60.0, 60.0]:
+			_add_box(field, "CornerTower", Vector3(x, 13, z), Vector3(6, 26, 6), ARENA_BLUE)
+			_add_box(field, "TowerCap", Vector3(x, 26.2, z), Vector3(7.4, 0.5, 7.4), Color("#bed8e9"))
+			for level in range(4):
+				_add_box(field, "TowerStripe", Vector3(x, 6 + level * 5.5, z - signf(z) * 3.05), Vector3(5, 0.4, 0.15), ARENA_YELLOW)
+	for x in [-70.0, 70.0]:
+		for z in [-50.0, 50.0]:
+			_add_bar(field, Vector3(x, 0, z), Vector3(x, 31, z), 0.5, CONCRETE)
+			_add_box(field, "Floodlight", Vector3(x, 32, z), Vector3(7, 3, 0.6), Color("#11232b"))
+
+func _add_box(parent: Node3D, node_name: String, position: Vector3, size: Vector3, color: Color) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var instance := MeshInstance3D.new()
+	instance.name = node_name
+	instance.mesh = mesh
+	instance.position = position
+	instance.material_override = _material(color)
+	parent.add_child(instance)
+
+func _add_bar(parent: Node3D, start: Vector3, finish: Vector3, radius: float, color: Color) -> void:
+	var direction := finish - start
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = direction.length()
+	mesh.radial_segments = 8
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.position = (start + finish) * 0.5
+	instance.quaternion = Quaternion(Vector3.UP, direction.normalized())
+	instance.material_override = _material(color)
+	parent.add_child(instance)
+
+func _material(color: Color) -> StandardMaterial3D:
+	var key := color.to_html(false)
+	if not materials.has(key):
+		var material := StandardMaterial3D.new()
+		material.albedo_color = color
+		material.roughness = 0.88
+		materials[key] = material
+	return materials[key]
+
+func _build_actors() -> void:
+	var actors := match_state.all_players()
+	actors.append(match_state.ref)
+	actors.append_array(match_state.ars)
+	var actor_root := Node3D.new()
+	actor_root.name = "Actors"
+	add_child(actor_root)
+	for actor: Dictionary in actors:
+		var visual := _create_actor_visual(actor)
+		actor_root.add_child(visual)
+		actor_nodes[actor["id"]] = visual
+
+func _create_actor_visual(actor: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	root.name = str(actor["id"]).replace("-", "_")
+	var model := Node3D.new()
+	model.name = "ProceduralTRSCharacter"
+	root.add_child(model)
+	var appearance: Dictionary = actor.get("data", {}).get("appearance", {})
+	if actor.get("official", false):
+		appearance = {"height": 1.02, "headSize": 1.05, "bodyWidth": 1.0, "shoulders": 1.0, "torso": 1.0, "legLength": 1.0, "skin": "#c98c62", "hairColor": "#1d1d1d", "hairStyle": "short", "bootColor": "#111111"}
+	var proportions := _proportions(appearance)
+	model.position.y = proportions["hipY"]
+	var shirt := Color("#1b2733")
+	var shorts := Color("#18212b")
+	var socks := Color("#f2f2f2")
+	var trim := Color("#f2f2f2")
+	var skin := _color(appearance.get("skin", "#dcb08c"), Color("#dcb08c"))
+	var hair := _color(appearance.get("hairColor", "#30241e"), Color("#30241e"))
+	var boot := _color(appearance.get("bootColor", "#14202b"), Color("#14202b"))
+	if not actor.get("official", false):
+		var team: Dictionary = match_state.teams[actor["team"]]
+		var club: Dictionary = team["club"]
+		var kits: Dictionary = club.get("kits", {})
+		var kit: Dictionary = kits.get("gk" if actor["gk"] else "home", kits.get("home", {}))
+		if actor["team"] == 1:
+			kit = kits.get("away", kit)
+		shirt = _color(kit.get("primary", club.get("primary", "#ffffff")), Color.WHITE)
+		shorts = _color(kit.get("shortsColor", kit.get("secondary", "#111111")), Color("#111111"))
+		socks = _color(kit.get("socksColor", kit.get("primary", "#ffffff")), Color.WHITE)
+		trim = _color(kit.get("accent", kit.get("secondary", "#ffffff")), Color.WHITE)
+	if actor.get("official", false):
+		shirt = Color("#202832")
+		shorts = Color("#202832")
+		socks = Color("#ece8d7")
+	_add_source_character_parts(model, proportions, appearance, shirt, shorts, socks, trim, skin, hair, boot)
+	return root
+
+func _proportions(appearance: Dictionary) -> Dictionary:
+	var height := clampf(float(appearance.get("height", 1.0)) if appearance.get("height", 1.0) else 1.0, 0.65, 1.6)
+	var leg_factor := clampf(float(appearance.get("legLength", 1.0)) if appearance.get("legLength", 1.0) else 1.0, 0.55, 1.65)
+	var body_width := clampf(float(appearance.get("bodyWidth", 1.0)) if appearance.get("bodyWidth", 1.0) else 1.0, 0.55, 2.0)
+	var shoulders := clampf(float(appearance.get("shoulders", 1.0)) if appearance.get("shoulders", 1.0) else 1.0, 0.65, 1.8)
+	var torso_factor := clampf(float(appearance.get("torso", 1.0)) if appearance.get("torso", 1.0) else 1.0, 0.7, 1.45)
+	var shape: String = str(appearance.get("bodyShape", "normal"))
+	var stub := 0.75 if shape == "sponge" else 1.0
+	var upper_leg := 0.45 * height * leg_factor * stub
+	var lower_leg := 0.43 * height * leg_factor * stub
+	var foot_height := 0.075 * height
+	var torso_height := 0.5 * height * torso_factor * (0.95 if shape == "round" else 1.0)
+	var torso_width := 0.43 * sqrt(shoulders) * pow(body_width, 0.85) * (1.08 if shape == "strong" else 0.88 if shape == "slim" else 1.4 if shape == "sponge" else 1.25 if shape == "star" else 1.0)
+	var torso_depth := 0.5 * pow(body_width, 0.75) * (1.25 if shape == "round" else 0.8 if shape == "sponge" else 1.0)
+	var head_radius := 0.118 * clampf(float(appearance.get("headSize", 1.1)) if appearance.get("headSize", 1.1) else 1.1, 0.65, 2.3) * (0.55 + 0.45 * height)
+	var head_width := clampf(float(appearance.get("headWidth", 1.0)) if appearance.get("headWidth", 1.0) else 1.0, 0.7, 1.6)
+	var neck := 0.085 * height
+	var upper_arm := 0.29 * height * clampf(float(appearance.get("armLength", 1.0)) if appearance.get("armLength", 1.0) else 1.0, 0.6, 1.65)
+	var forearm := 0.26 * height * clampf(float(appearance.get("armLength", 1.0)) if appearance.get("armLength", 1.0) else 1.0, 0.6, 1.65)
+	var leg_thick := clampf(float(appearance.get("legThick", 1.0)) if appearance.get("legThick", 1.0) else 1.0, 0.6, 1.8)
+	return {"H": height, "shape": shape, "TL": upper_leg, "SL": lower_leg, "FH": foot_height, "hipY": upper_leg + lower_leg + foot_height, "torso": torso_height, "TW": torso_width, "TD": torso_depth, "R": head_radius, "hw": head_width, "neck": neck, "UA": upper_arm, "FA": forearm, "rUA": 0.052 * sqrt(body_width), "rFA": 0.044 * pow(body_width, 0.35), "rT": 0.082 * leg_thick * pow(body_width, 0.45), "rS": 0.058 * leg_thick, "foot": 0.27 * clampf(float(appearance.get("feet", 1.0)) if appearance.get("feet", 1.0) else 1.0, 0.6, 1.9), "hipW": 0.1 * pow(body_width, 0.8) * (1.6 if shape == "sponge" else 1.0)}
+
+func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dictionary, shirt: Color, shorts: Color, socks: Color, trim: Color, skin: Color, hair: Color, boot: Color) -> void:
+	var shape := str(p["shape"])
+	var belly := clampf(float(appearance.get("belly", 0.0)), 0.0, 1.6)
+	var torso_mesh: Mesh = _torso_mesh(shape)
+	_add_mesh(model, "Torso", torso_mesh, Vector3(0, 0.08, 0), Vector3.ONE, shirt)
+	_add_ellipsoid(model, "Shorts", Vector3(0, -0.02, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), shorts)
+	if belly > 0.0:
+		_add_ellipsoid(model, "Belly", Vector3(0, 0.08 + p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
+	var chest_top: float = 0.08 + p["torso"]
+	_add_cylinder(model, "Neck", Vector3(0, chest_top + p["neck"] * 0.5, 0), p["neck"] * 0.11, p["neck"], skin)
+	var head_y: float = chest_top + p["neck"] * 2.0 + p["R"] * 0.92
+	var head_size := Vector3(p["R"] * p["hw"], p["R"], p["R"] * 0.98)
+	_add_ellipsoid(model, "Head", Vector3(0, head_y, 0), head_size, skin)
+	if appearance.get("hairStyle", "short") != "bald":
+		_add_ellipsoid(model, "Hair", Vector3(0, head_y + p["R"] * 0.55, -p["R"] * 0.1), Vector3(p["R"] * p["hw"] * 1.04, p["R"] * 0.52, p["R"]), hair)
+	for sign in [-1.0, 1.0]:
+		_add_ellipsoid(model, "Eye", Vector3(sign * p["R"] * 0.36 * p["hw"], head_y + p["R"] * 0.12, p["R"] * 0.88), Vector3(p["R"] * 0.12, p["R"] * 0.13, p["R"] * 0.06), Color("#171d26"))
+	_add_ellipsoid(model, "Nose", Vector3(0, head_y - p["R"] * 0.05, p["R"] * 0.97), Vector3(p["R"] * 0.1, p["R"] * 0.14, p["R"] * 0.14), skin.darkened(0.08))
+	var shoulder_y: float = 0.08 + p["torso"] * 0.86
+	for side in [-1.0, 1.0]:
+		var shoulder_x: float = side * p["TW"] * 0.47
+		_add_ellipsoid(model, "Sleeve", Vector3(shoulder_x, shoulder_y - p["UA"] * 0.26, 0), Vector3(p["rUA"] * 2.3, p["UA"] * 0.56, p["rUA"] * 2.3), shirt)
+		_add_ellipsoid(model, "Forearm", Vector3(shoulder_x, shoulder_y - p["UA"] * 0.78, 0), Vector3(p["rFA"] * 2.1, p["FA"] * 0.7, p["rFA"] * 2.1), skin)
+		_add_ellipsoid(model, "Hand", Vector3(shoulder_x, shoulder_y - p["UA"] - p["FA"] * 0.85, 0), Vector3(0.095, 0.12, 0.06), skin)
+		var hip_x: float = side * p["hipW"] * 0.95
+		_add_cylinder(model, "ShortsLeg", Vector3(hip_x, -p["TL"] * 0.22, 0), p["rT"] * 1.2, p["TL"] * 0.55, shorts)
+		_add_cylinder(model, "Thigh", Vector3(hip_x, -p["TL"] * 0.58, 0), p["rT"], p["TL"] * 0.78, skin)
+		_add_ellipsoid(model, "Knee", Vector3(hip_x, -p["TL"], 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
+		_add_cylinder(model, "Shin", Vector3(hip_x, -p["TL"] - p["SL"] * 0.52, 0), p["rS"] * 1.1, p["SL"] * 0.86, socks)
+		_add_ellipsoid(model, "Boot", Vector3(hip_x, -p["TL"] - p["SL"] - p["FH"] * 0.55, p["foot"] * 0.25), Vector3(0.1, p["FH"] * 0.42, p["foot"] * 0.55), boot)
+	_add_ellipsoid(model, "Collar", Vector3(0, 0.08 + p["torso"] * 0.94, 0), Vector3(p["TW"] * 0.28, 0.025, p["TD"] * 0.32), trim)
+
+func _torso_mesh(shape: String) -> Mesh:
+	var cache_key := "torso:" + shape
+	if visual_meshes.has(cache_key):
+		return visual_meshes[cache_key]
+	var profiles := {
+		"normal": [0.55, 0.4, 0.1, 0.26, 0.03], "slim": [0.6, 0.36, 0.06, 0.22, 0.02],
+		"strong": [0.5, 0.4, 0.16, 0.28, 0.05], "square": [0.18, 0.5, 0.0, 0.33, 0.0],
+		"round": [0.95, 0.32, 0.2, 0.25, 0.15], "sponge": [0.12, 0.52, 0.0, 0.3, 0.0],
+		"star": [0.55, 0.4, 0.1, 0.26, 0.03]
+	}
+	var profile: Array = profiles.get(shape, profiles["normal"])
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for half in range(2):
+		var base := half * 169
+		for row in range(13):
+			var v := float(row) / 12.0
+			var y := 1.0 - v
+			var width := float(profile[1]) + float(profile[2]) * sin(minf(1.0, y * 1.15) * PI / 2.0)
+			var depth := float(profile[3]) + float(profile[4]) * sin(y * PI)
+			if y > 0.86:
+				width *= 1.0 - pow((y - 0.86) / 0.14, 2.0) * 0.35
+			if y > 0.9:
+				depth *= 1.0 - pow((y - 0.9) / 0.1, 2.0) * 0.4
+			for column in range(13):
+				var u := float(column) / 12.0
+				var theta := -u * PI if half == 1 else PI - u * PI
+				var exponent: float = profile[0]
+				var cx := cos(theta)
+				var sz := sin(theta)
+				var x := _signed_power(cx, exponent) * width
+				var z := _signed_power(sz, exponent) * depth
+				var normal_y := (y - 0.9) * 6.0 if y > 0.9 else 0.0
+				surface.set_normal(Vector3(cx, normal_y, sz).normalized())
+				surface.add_vertex(Vector3(x, y, z))
+		for row in range(12):
+			for column in range(12):
+				var a := base + row * 13 + column
+				var b := a + 1
+				var c := a + 13
+				var d := c + 1
+				surface.add_index(a)
+				surface.add_index(c)
+				surface.add_index(b)
+				surface.add_index(b)
+				surface.add_index(c)
+				surface.add_index(d)
+	var mesh := surface.commit()
+	visual_meshes[cache_key] = mesh
+	return mesh
+
+func _signed_power(value: float, exponent: float) -> float:
+	return signf(value) * pow(absf(value), exponent)
+
+func _add_ellipsoid(parent: Node3D, node_name: String, position: Vector3, scale: Vector3, color: Color) -> void:
+	var mesh: SphereMesh
+	if visual_meshes.has("sphere"):
+		mesh = visual_meshes["sphere"]
+	else:
+		mesh = SphereMesh.new()
+		mesh.radial_segments = 14
+		mesh.rings = 8
+		visual_meshes["sphere"] = mesh
+	_add_mesh(parent, node_name, mesh, position, scale, color)
+
+func _add_cylinder(parent: Node3D, node_name: String, position: Vector3, radius: float, height: float, color: Color) -> void:
+	var mesh: CylinderMesh
+	if visual_meshes.has("cylinder"):
+		mesh = visual_meshes["cylinder"]
+	else:
+		mesh = CylinderMesh.new()
+		mesh.radial_segments = 10
+		visual_meshes["cylinder"] = mesh
+	_add_mesh(parent, node_name, mesh, position, Vector3(radius * 2.0, height, radius * 2.0), color)
+
+func _add_mesh(parent: Node3D, node_name: String, mesh: Mesh, position: Vector3, scale: Vector3, color: Color) -> void:
+	var instance := MeshInstance3D.new()
+	instance.name = node_name
+	instance.mesh = mesh
+	instance.position = position
+	instance.scale = scale
+	instance.material_override = _material(color)
+	parent.add_child(instance)
+
+func _color(value: Variant, fallback: Color) -> Color:
+	return Color.from_string(str(value), fallback)
+
+func _build_ball() -> void:
+	ball_node = Node3D.new()
+	ball_node.name = "Ball"
+	var mesh := SphereMesh.new()
+	mesh.radius = TRSMatch.BALL_RADIUS
+	mesh.height = TRSMatch.BALL_RADIUS * 2.0
+	mesh.radial_segments = 16
+	mesh.rings = 8
+	var instance := MeshInstance3D.new()
+	instance.name = "BallMesh"
+	instance.mesh = mesh
+	instance.material_override = _material(Color("#f6f5ed"))
+	ball_node.add_child(instance)
+	add_child(ball_node)
+
+func _build_camera() -> void:
+	camera = Camera3D.new()
+	camera.name = "BroadcastCamera"
+	camera.fov = 38.0
+	camera.position = Vector3(0, 17.5, 50)
+	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	add_child(camera)
+	camera_target = Vector3(0, 0.4, -2)
+	camera.look_at(camera_target, Vector3.UP)
+	camera.current = true
+	_camera_ready = true
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	layer.name = "HUD"
+	add_child(layer)
+	hud = Label.new()
+	hud.name = "ScoreClock"
+	hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	hud.offset_top = 20
+	hud.offset_bottom = 66
+	hud.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hud.add_theme_font_size_override("font_size", 28)
+	hud.add_theme_color_override("font_color", Color.WHITE)
+	hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	hud.add_theme_constant_override("shadow_offset_x", 2)
+	hud.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(hud)
+
+func _sync_actors(alpha: float) -> void:
+	for player: Dictionary in match_state.all_players():
+		var node: Node3D = actor_nodes[player["id"]]
+		node.position = Vector3(lerpf(player["px"], player["x"], alpha), 0.0, lerpf(player["pz"], player["z"], alpha))
+		node.rotation.y = PI * 0.5 - lerp_angle(player["pf"], player["f"], alpha)
+		node.visible = not player["off"]
+	for official: Dictionary in [match_state.ref, match_state.ars[0], match_state.ars[1]]:
+		var node: Node3D = actor_nodes[official["id"]]
+		node.position = Vector3(lerpf(official["px"], official["x"], alpha), 0.0, lerpf(official["pz"], official["z"], alpha))
+		node.rotation.y = PI * 0.5 - lerp_angle(official["pf"], official["f"], alpha)
+
+func _sync_ball(alpha: float) -> void:
+	ball_node.position = Vector3(lerpf(match_state.ball["px"], match_state.ball["x"], alpha), lerpf(match_state.ball["py"], match_state.ball["y"], alpha), lerpf(match_state.ball["pz"], match_state.ball["z"], alpha))
+
+func _update_camera(delta: float) -> void:
+	var ball: Dictionary = match_state.ball
+	var eye := Vector3(ball["x"] * 0.8, 17.5, 50.0)
+	var target := Vector3(ball["x"] * 0.93 + ball["vx"] * 0.3, 0.4, ball["z"] * 0.4 - 2.0)
+	if not _camera_ready:
+		camera.position = eye
+		camera_target = target
+		camera.look_at(camera_target, Vector3.UP)
+		_camera_ready = true
+	else:
+		var eye_blend := 1.0 - exp(-delta * 2.6)
+		var target_blend := 1.0 - exp(-delta * 3.4)
+		camera.position = camera.position.lerp(eye, eye_blend)
+		camera_target = camera_target.lerp(target, target_blend)
+		camera.look_at(camera_target, Vector3.UP)
+
+func _update_hud() -> void:
+	var home: String = str(match_state.teams[0]["club"].get("short", "HOME"))
+	var away: String = str(match_state.teams[1]["club"].get("short", "AWAY"))
+	hud.text = "%s  %d  —  %d  %s     %s" % [home, match_state.score[0], match_state.score[1], away, match_state.clock_text()]

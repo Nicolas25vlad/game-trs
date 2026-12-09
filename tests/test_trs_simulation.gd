@@ -12,6 +12,9 @@ func _initialize() -> void:
 	if not state.has_method("step"):
 		quit(1)
 		return
+	_check(state.has_method("clock_text"), "match exposes source HUD clock")
+	if state.has_method("clock_text"):
+		_check(state.clock_text() == "00:00", "source HUD clock starts at zero")
 	_check(state.time == 0.0 and state.steps == 0, "match begins before simulation advancement")
 	state.step()
 	var taker: Dictionary = _player_by_id(state.teams[0]["players"], "br-flamengo-13")
@@ -24,6 +27,23 @@ func _initialize() -> void:
 	_check(state.steps == 60 and state.phase == "play", "AI takes kickoff at the source-defined delay")
 	_check(absf(state.ball["x"] + 0.26104283933382233) < 0.0001 and absf(state.ball["z"] - 0.6358299032652523) < 0.0001, "one-second free-ball trajectory matches official World.step fixture")
 	_check(absf(midfielder["x"] + 10.617428736615992) < 0.0001 and absf(midfielder["z"] - 10.357669387095623) < 0.0001, "one-second player movement matches official World.step fixture")
+	_check(state.clock_text() == "00:09", "match clock advances at the source rate through kickoff")
+	var goal_state: Variant = match_script.new(_club(clubs, "br-flamengo"), _club(clubs, "br-corinthians"), {"minutes": 10, "seed": 4242})
+	goal_state.ball["x"] = goal_state.P["L"] + 0.2
+	goal_state.ball["y"] = 1.0
+	goal_state.ball["z"] = 0.0
+	goal_state.ball["cross"] = null
+	goal_state.ball["lastTeam"] = 0
+	goal_state.check_ball()
+	_check(goal_state.score == [1, 0] and goal_state.phase == "goal" and goal_state.lastGoal["team"] == 0, "goal-line crossing updates the attacking score and match phase")
+	var throw_state: Variant = match_script.new(_club(clubs, "br-flamengo"), _club(clubs, "br-corinthians"), {"minutes": 10, "seed": 4242})
+	throw_state.ball["x"] = 0.0
+	throw_state.ball["y"] = TRSMatch.BALL_RADIUS
+	throw_state.ball["z"] = throw_state.P["W"] + 0.2
+	throw_state.ball["cross"] = null
+	throw_state.ball["lastTeam"] = 0
+	throw_state.check_ball()
+	_check(throw_state.phase == "dead" and throw_state.pendingRestart["type"] == "throw" and throw_state.pendingRestart["team"] == 1, "sideline crossing assigns the opposite team a throw-in")
 	var human_state: Variant = match_script.new(_club(clubs, "br-flamengo"), _club(clubs, "br-corinthians"), {"minutes": 10, "seed": 4242})
 	var controller: Dictionary = human_state.add_human({"id": "local", "side": "home"})
 	for tick in range(60):

@@ -387,6 +387,16 @@ func minute_text() -> String:
 		return str(floori(period_end / 60.0)) + "+" + str(maxi(1, ceili((clock - period_end) / 60.0)))
 	return str(maxi(1, ceili(clock / 60.0)))
 
+func clock_text() -> String:
+	if phase == "shootout" or (pens != null and pens.get("active", false)):
+		return "PÊNALTIS"
+	var current: Variant = period()
+	if current == null:
+		return "00:00"
+	var period_end: float = float(current["start"] + current["len"])
+	var seconds := floori(minf(clock, period_end))
+	return "%02d:%02d" % [floori(seconds / 60.0), seconds % 60]
+
 func event(event_type: String, details: Dictionary = {}) -> Dictionary:
 	var current: Variant = period()
 	var item := {"type": event_type, "t": time, "clock": clock,
