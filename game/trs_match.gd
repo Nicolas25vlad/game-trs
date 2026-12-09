@@ -812,3 +812,41 @@ func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
 		rival_goalkeeper["ai"]["shotT"] = now
 		rival_goalkeeper["ai"]["planned"] = false
 	return true
+
+func gain_ball(player: Dictionary, how: String) -> void:
+	var previous_team: int = ball["lastTeam"]
+	var previous_player: Variant = ball["last"]
+	ball["owner"] = player
+	ball["spin"] = 0.0
+	ball["topspin"] = 0.0
+	set_last(player)
+	ball["inNet"] = false
+	if intended != null:
+		var pass_intent: Dictionary = intended
+		if pass_intent["team"] == player["team"] and previous_player != null and previous_player["team"] == player["team"] and previous_player != player:
+			stats[player["team"]]["passOk"] += 1
+			previous_player["st"]["passOk"] += 1
+			if pass_intent.get("key", false):
+				previous_player["st"]["keyPasses"] += 1
+			player["lastPassFrom"] = previous_player
+			player["lastPassT"] = time
+		elif pass_intent["team"] != player["team"]:
+			player["st"]["inter"] += 1
+		intended = null
+	if how == "receive" or how == "duel":
+		player["act"] = {"clip": "chest_control" if float(ball["y"]) > 0.6 else "receive", "t0": time, "t1": time + 0.45, "p": {}}
+	if previous_team != player["team"] and previous_team >= 0:
+		event("turnover", {"team": player["team"], "pid": player["id"]})
+	if advantage != null and player["team"] != advantage["offTeam"] and time - float(advantage["t"]) < 2.0:
+		advantage["kept"] = true
+	for controller: Dictionary in humans:
+		if controller["ti"] != player["team"] or not controller["autoSwitch"] or player["human"] != null or player["gk"]:
+			continue
+		var other_controller: Variant = null
+		for candidate: Dictionary in humans:
+			if candidate != controller and candidate["ti"] == controller["ti"]:
+				other_controller = candidate
+				break
+		if other_controller == null or other_controller["player"] != player:
+			controlled(controller, player)
+		break

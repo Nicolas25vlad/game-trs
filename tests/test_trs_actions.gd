@@ -62,6 +62,26 @@ func _initialize() -> void:
 	_check(match_state.stats[0]["passes"] == 1 and passer["st"]["passes"] == 1, "team and player pass statistics increment once")
 	_check(match_state.intended["from"] == passer and match_state.intended["to"] == receiver and match_state.intended["x"] == -2.0, "intended receiver and target are retained")
 	_check(passer["act"]["clip"] == "pass" and passer["lock"] == 0.22 and passer["touchCool"] == 0.28, "pass action timing matches source")
+	_check(match_state.has_method("gain_ball"), "native match exposes source possession transition")
+	if not match_state.has_method("gain_ball"):
+		quit(1)
+		return
+	match_state.gain_ball(receiver, "receive")
+	_check(match_state.ball["owner"] == receiver and match_state.intended == null, "reception transfers possession and clears pass intent")
+	_check(match_state.stats[0]["passOk"] == 1 and passer["st"]["passOk"] == 1 and receiver["lastPassFrom"] == passer, "completed pass credits passer and receiver")
+	_check(receiver["act"]["clip"] == "receive" and not match_state.events.any(func(item: Dictionary) -> bool: return item["type"] == "turnover"), "same-team reception does not count as turnover")
+
+	var turnover_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	var interceptor: Dictionary = turnover_match.teams[0].players[9]
+	var opponent_player: Dictionary = turnover_match.teams[1].players[9]
+	turnover_match.ball["lastTeam"] = 1
+	turnover_match.ball["last"] = opponent_player
+	turnover_match.intended = {"team": 1}
+	turnover_match.advantage = {"offTeam": 1, "t": 0.0}
+	turnover_match.time = 1.0
+	turnover_match.gain_ball(interceptor, "touch")
+	_check(interceptor["st"]["inter"] == 1 and turnover_match.intended == null, "opponent pass interception is credited and clears intent")
+	_check(turnover_match.events.back()["type"] == "turnover" and turnover_match.advantage["kept"], "possession change records turnover and advantage")
 
 	var shot_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	_check(shot_match.has_method("shoot_ball"), "native match exposes source shot action")
