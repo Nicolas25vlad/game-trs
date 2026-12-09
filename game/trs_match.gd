@@ -1365,3 +1365,31 @@ func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, d
 		opponent_player["lock"] = time + 0.6
 		opponent_player["act"] = {"clip": "block", "t0": time, "t1": time + 0.6, "p": {}}
 	return true
+
+func gk_distribute(player: Dictionary, options: Dictionary) -> bool:
+	if ball["owner"] != player:
+		return false
+	gkHolding = null
+	if options.get("kind") == "throw":
+		ball["y"] = 1.6
+		var throw_options: Dictionary = options.duplicate()
+		throw_options["kind"] = "ground"
+		throw_options["throwIn"] = false
+		throw_options["set"] = "gk"
+		var throw_succeeded := pass_ball(player, throw_options)
+		player["act"] = {"clip": "gk_throw", "t0": time, "t1": time + 0.8, "p": {}}
+		return throw_succeeded
+	ball["y"] = BALL_RADIUS
+	var kick_options: Dictionary = options.duplicate()
+	kick_options["kind"] = str(options.get("kind", "long"))
+	return pass_ball(player, kick_options)
+
+func plan_save(goalkeeper_player: Dictionary, successful: bool, delay: float, target_offset: float) -> void:
+	save = {
+		"gk": goalkeeper_player,
+		"ok": successful,
+		"t": time + delay,
+		"dz": target_offset,
+		"k": ball["lastKick"],
+		"catch": successful and random_value() < 0.35
+	}

@@ -222,6 +222,25 @@ func _initialize() -> void:
 	skill_match.shield_player(skilled_player)
 	_check(skilled_player["shield"] == 0.35, "shield applies source protection window")
 
+	var keeper_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	_check(keeper_match.has_method("gk_distribute") and keeper_match.has_method("plan_save"), "native match exposes goalkeeper release and save planning")
+	if not keeper_match.has_method("gk_distribute") or not keeper_match.has_method("plan_save"):
+		quit(1)
+		return
+	var keeper: Dictionary = keeper_match.teams[0].players[0]
+	keeper_match.ball["owner"] = keeper
+	keeper_match.ball["x"] = 0.0
+	keeper_match.ball["y"] = 0.11
+	_check(keeper_match.gk_distribute(keeper, {"kind": "throw", "x": 15.0, "z": 0.0}), "keeper can distribute a throw")
+	_check(is_equal_approx(keeper_match.ball["vx"], 11.808646635487241) and is_equal_approx(keeper_match.ball["vz"], -0.07346259821080338), "goalkeeper throw trajectory matches official source")
+	_check(keeper["act"]["clip"] == "gk_throw" and keeper_match.gkHolding == null, "throw clears keeper hold and starts release animation")
+
+	var save_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	var save_keeper: Dictionary = save_match.teams[0].players[0]
+	save_match.plan_save(save_keeper, true, 0.3, 2.0)
+	_check(save_match.save["gk"] == save_keeper and save_match.save["t"] == 0.3 and save_match.save["dz"] == 2.0, "planned save preserves goalkeeper and timing")
+	_check(save_match.save["k"] == null and not save_match.save["catch"], "planned catch chance follows source seed and shot snapshot")
+
 	var untouched: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var unowned: Dictionary = untouched.teams[0].players[9]
 	untouched.ball["vx"] = 3.0
