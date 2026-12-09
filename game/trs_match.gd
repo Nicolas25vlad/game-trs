@@ -1083,3 +1083,81 @@ func stop_play(restart_info: Dictionary) -> void:
 		stats[restart_info["team"]]["throwins"] += 1
 	if restart_info.get("reason"):
 		event("stop", {"type": restart_info["type"], "team": restart_info["team"], "reason": restart_info["reason"]})
+	for pending: Dictionary in pendingCards:
+		give_card(pending["p"], str(pending["card"]))
+	pendingCards.clear()
+
+func foul(offender: Dictionary, victim: Dictionary, options: Dictionary) -> void:
+	var team_index: int = offender["team"]
+	stats[team_index]["fouls"] += 1
+	offender["st"]["fouls"] += 1
+	victim["down"] = time + 1.1
+	victim["lock"] = time + 1.1
+	victim["act"] = {"clip": "fall_slide" if options.get("kind") == "slide" else "fall_trip", "t0": time, "t1": time + 1.4, "p": {}}
+	victim["emos"].append({"e": "pain", "t0": time, "t1": time + 1.5, "k": 1.0})
+	var x: float = victim["x"]
+	var z: float = victim["z"]
+	var penalty: bool = in_box(-float(teams[team_index]["dir"]), x, z)
+	var severity := float(options.get("sev", 0.0))
+	if severity == 0.0:
+		severity = 0.3
+	var red_card := false
+	var yellow_card := false
+	var roll := random_value()
+	var dogso: bool = relative_x(victim["team"], x) > P["L"] * 0.55 and not penalty
+	if dogso:
+		var defenders_ahead := 0
+		for defender: Dictionary in on_pitch(team_index):
+			if relative_x(victim["team"], defender["x"]) > relative_x(victim["team"], x):
+				defenders_ahead += 1
+		dogso = defenders_ahead <= 1
+	if severity > 1.05 and roll < 0.6 or dogso and roll < 0.55:
+		red_card = true
+	elif roll < clampf((severity - 0.4) * 0.85, 0.0, 0.85):
+		yellow_card = true
+	event("foul", {"team": team_index, "pid": offender["id"], "vid": victim["id"], "pen": penalty})
+	var ball_owner: Variant = ball["owner"]
+	var keeps_advantage: bool = not penalty and ball_owner != null and ball_owner["team"] == victim["team"] and ball_owner != victim and relative_x(victim["team"], ball["x"]) > -5.0 and not red_card and not yellow_card
+	if keeps_advantage:
+		advantage = {"t": time, "offTeam": team_index, "x": x, "z": z}
+		ref["act"] = {"clip": "advantage", "t0": time, "t1": time + 1.4, "p": {}}
+		event("advantage", {"team": victim["team"]})
+		return
+	if red_card:
+		pendingCards.append({"p": offender, "card": "red"})
+	elif yellow_card:
+		pendingCards.append({"p": offender, "card": "yellow"})
+	if penalty:
+		stop_play({"type": "penalty", "team": victim["team"], "reason": "Pênalti"})
+	else:
+		stop_play({"type": "freekick", "team": victim["team"], "x": x, "z": z, "direct": true, "reason": "Falta"})
+
+func give_card(player: Dictionary, initial_color: String) -> void:
+	var color := initial_color
+	var team_index: int = player["team"]
+	var second_yellow := false
+	if color == "yellow":
+		player["yellow"] += 1
+		stats[team_index]["yellow"] += 1
+		if player["yellow"] >= 2:
+			color = "red"
+			second_yellow = true
+	if color == "red":
+		player["red"] = true
+		stats[team_index]["red"] += 1
+	ref["act"] = {"clip": "show_card", "t0": time, "t1": time + 1.8, "p": {"color": color}}
+	fx_add("card", {"color": color})
+	event("card", {"team": team_index, "pid": player["id"], "color": color, "second": second_yellow})
+	if color != "red":
+		return
+	player["off"] = true
+	if player["human"] != null:
+		var controller: Variant = human(str(player["human"]))
+		player["human"] = null
+		if controller != null:
+			controller["player"] = null
+			pick_player_for(controller, true)
+	player["x"] = clampf(player["x"], -P["L"], P["L"])
+	teams[team_index]["sentOff"] += 1
+	if ai != null:
+		ai.reshape(team_index)
