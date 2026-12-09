@@ -87,6 +87,30 @@ func _run() -> void:
 		_check(absf(facial_mouth.scale.y - mouth_radius * (0.018 + 0.17 * expected_face[3])) < 0.00001, "mouth opening changes the source mouth geometry")
 		_check(absf((facial_brow.position.y - float(face_rig["face_parts"]["brow_y"])) - expected_face[0] * mouth_radius * 0.1) < 0.00001, "emotion shifts eyebrows by the source pose amount")
 
+	var appearance_proportions: Dictionary = view.call("_proportions", {})
+	var hair_styles: Array[String] = ["short", "medium", "long", "shaved", "bald", "mohawk", "curly", "kinky", "wavy", "straight", "afro", "braids", "dreads", "bun", "ponytail", "quiff", "fringe", "spiky", "parted", "fade", "cap", "unknown"]
+	var hair_part_counts: Array[int] = [1, 4, 4, 1, 0, 7, 12, 15, 4, 4, 2, 9, 11, 2, 3, 2, 2, 10, 2, 2, 2, 1]
+	_check(view.has_method("_add_source_hair_parts"), "scene exposes all source procedural hairstyle variants")
+	if view.has_method("_add_source_hair_parts"):
+		for index in hair_styles.size():
+			var hair_head := Node3D.new()
+			view.call("_add_source_hair_parts", hair_head, appearance_proportions, {"hairStyle": hair_styles[index]}, Color("#30241e"), Color("#dcb08c"))
+			_check(hair_head.get_child_count() == hair_part_counts[index], "hair style " + hair_styles[index] + " creates the source component count")
+			for feature: Node in hair_head.get_children():
+				_check(feature is MeshInstance3D and (feature as MeshInstance3D).mesh != null, "hair style " + hair_styles[index] + " uses renderable source geometry")
+			hair_head.free()
+	var beard_styles: Array[String] = ["none", "short", "full", "long", "goatee", "thinMustache", "thickMustache", "mustacheGoatee", "sideburns", "stubble"]
+	var beard_part_counts: Array[int] = [0, 1, 2, 3, 1, 1, 1, 2, 2, 1]
+	_check(view.has_method("_add_source_beard_parts"), "scene exposes all source procedural beard variants")
+	if view.has_method("_add_source_beard_parts"):
+		for index in beard_styles.size():
+			var beard_head := Node3D.new()
+			view.call("_add_source_beard_parts", beard_head, appearance_proportions, {"beardStyle": beard_styles[index]}, Color("#30241e"), Color("#dcb08c"))
+			_check(beard_head.get_child_count() == beard_part_counts[index], "beard style " + beard_styles[index] + " creates the source component count")
+			for feature: Node in beard_head.get_children():
+				_check(feature is MeshInstance3D and (feature as MeshInstance3D).mesh != null, "beard style " + beard_styles[index] + " uses renderable source geometry")
+			beard_head.free()
+
 	print("TRS scene tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 

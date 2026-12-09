@@ -416,9 +416,9 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 	head.position = Vector3(0, p["neck"] + p["R"] * 0.92, 0.01)
 	neck.add_child(head)
 	_add_mesh(head, "HeadMesh", _head_mesh(str(appearance.get("headShape", "round"))), Vector3.ZERO, Vector3(p["R"] * p["hw"], p["R"], p["R"] * 0.98), skin)
-	if appearance.get("hairStyle", "short") != "bald":
-		_add_ellipsoid(head, "Hair", Vector3(0, p["R"] * 0.55, -p["R"] * 0.1), Vector3(p["R"] * p["hw"] * 1.04, p["R"] * 0.52, p["R"]), hair)
+	_add_source_hair_parts(head, p, appearance, hair, skin)
 	rig["face_parts"] = _add_source_face_parts(head, p, appearance, skin, hair)
+	_add_source_beard_parts(head, p, appearance, hair, skin)
 	_add_ellipsoid(chest, "Collar", Vector3(0, p["torso"] * 0.94, 0), Vector3(p["TW"] * 0.28, 0.025, p["TD"] * 0.32), trim)
 	rig["chest"] = chest
 	rig["head"] = head
@@ -603,6 +603,274 @@ func _apply_face_pose(rig: Dictionary, face: Array[float], pose: Array[float], t
 		brow_root.position.y = brow_y
 		brow_root.position.z = _head_surface_depth(side * radius * 0.36, brow_y, radius, float(parts["head_width"]), str(parts["head_shape"])) + radius * 0.005
 		brow_root.rotation.z = -side * face[1] * 0.42
+
+func _add_source_hair_parts(head: Node3D, p: Dictionary, appearance: Dictionary, hair: Color, skin: Color) -> void:
+	var radius: float = float(p["R"])
+	var head_width: float = float(p["hw"])
+	var volume: float = float(appearance.get("hairVolume", 1.0)) if appearance.get("hairVolume", 1.0) else 1.0
+	var style: String = str(appearance.get("hairStyle", "short"))
+	var shaved_color: Color = hair.lerp(skin, 0.45)
+	var index := 0
+	match style:
+		"bald":
+			return
+		"shaved":
+			_add_source_part(head, "HairPart_", index, "hemi", Vector3(0, radius * 0.06, -radius * 0.03), Vector3(-0.42, 0, 0), Vector3(radius * 1.025 * head_width, radius, radius * 1.025), shaved_color)
+		"fade":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.07, 0.2, -0.05, 0.85, 0.35)
+			_add_source_part(head, "HairPart_", index, "hemi", Vector3(0, radius * 0.04, -radius * 0.03), Vector3(-0.42, 0, 0), Vector3(radius * 1.02 * head_width, radius, radius * 1.02), shaved_color)
+		"short":
+			_add_source_hair_cap(head, index, radius, head_width, volume, hair)
+		"medium":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.09, 0.06, -0.08)
+			for side in [1.0, -1.0]:
+				index = _add_source_part(head, "HairPart_", index, "sphere", Vector3(side * radius * 0.78 * head_width, -radius * 0.05, -radius * 0.18), Vector3.ZERO, Vector3(radius * 0.32, radius * 0.5, radius * 0.55), hair)
+			_add_source_part(head, "HairPart_", index, "sphere", Vector3(0, -radius * 0.18, -radius * 0.62), Vector3.ZERO, Vector3(radius * 0.8 * head_width, radius * 0.55, radius * 0.38), hair)
+		"long":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.1, 0.05, -0.1)
+			index = _add_source_part(head, "HairPart_", index, "box", Vector3(0, -radius * 0.85, -radius * 0.62), Vector3(0.15, 0, 0), Vector3(radius * 1.7 * head_width, radius * 1.9 * volume, radius * 0.45), hair)
+			for side in [1.0, -1.0]:
+				index = _add_source_part(head, "HairPart_", index, "box", Vector3(side * radius * 0.82 * head_width, -radius * 0.55, -radius * 0.12), Vector3(0, 0, side * 0.06), Vector3(radius * 0.3, radius * 1.4 * volume, radius * 0.75), hair)
+		"straight":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.08, 0.08, -0.08)
+			index = _add_source_part(head, "HairPart_", index, "box", Vector3(0, radius * 0.55, radius * 0.74), Vector3(-0.5, 0, 0), Vector3(radius * 1.35 * head_width, radius * 0.28, radius * 0.2), hair)
+			for side in [1.0, -1.0]:
+				index = _add_source_part(head, "HairPart_", index, "box", Vector3(side * radius * 0.86 * head_width, radius * 0.05, -radius * 0.05), Vector3.ZERO, Vector3(radius * 0.22, radius * 0.9, radius * 1.3), hair)
+		"mohawk":
+			index = _add_source_part(head, "HairPart_", index, "hemi", Vector3(0, radius * 0.06, -radius * 0.03), Vector3(-0.42, 0, 0), Vector3(radius * 1.02 * head_width, radius, radius * 1.02), shaved_color)
+			for spike_index in 6:
+				var z: float = radius * (0.75 - spike_index * 0.3)
+				index = _add_source_part(head, "HairPart_", index, "box", Vector3(0, radius * (0.95 + cos(spike_index * 0.45) * 0.06), z - radius * 0.05), Vector3(-0.25 + spike_index * 0.12, 0, 0), Vector3(radius * 0.22, radius * 0.55 * volume, radius * 0.32), hair)
+		"spiky":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.05, 0.15)
+			for spike_index in 8:
+				var angle: float = float(spike_index) / 8.0 * TAU
+				index = _add_source_part(head, "HairPart_", index, "cone", Vector3(cos(angle) * radius * 0.45, radius * 0.7, sin(angle) * radius * 0.4 - radius * 0.05), Vector3(sin(angle) * 0.5, 0, -cos(angle) * 0.5), Vector3(radius * 0.32, radius * 0.6 * volume, radius * 0.32), hair)
+			_add_source_part(head, "HairPart_", index, "cone", Vector3(0, radius * 0.85, 0), Vector3.ZERO, Vector3(radius * 0.35, radius * 0.7 * volume, radius * 0.35), hair)
+		"curly":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.06, 0.12)
+			for curl_index in 11:
+				var angle: float = float(curl_index) / 11.0 * TAU
+				index = _add_source_part(head, "HairPart_", index, "sphere", Vector3(cos(angle) * radius * 0.72 * head_width, radius * 0.62 + sin(curl_index * 1.7) * radius * 0.06, sin(angle) * radius * 0.66 - radius * 0.08), Vector3.ZERO, Vector3(radius * 0.26 * volume, radius * 0.24 * volume, radius * 0.26 * volume), hair)
+		"kinky":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.1, 0.14)
+			for curl_index in 14:
+				var angle: float = float(curl_index) / 14.0 * TAU
+				var ring_radius: float = 0.55 if curl_index % 2 == 1 else 0.8
+				index = _add_source_part(head, "HairPart_", index, "sphere", Vector3(cos(angle) * radius * ring_radius * head_width, radius * 0.72, sin(angle) * radius * ring_radius - radius * 0.06), Vector3.ZERO, Vector3(radius * 0.2 * volume, radius * 0.17 * volume, radius * 0.2 * volume), hair)
+		"wavy":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.08, 0.1)
+			for wave_index in 3:
+				_add_source_part(head, "HairPart_", index, "sphere", Vector3((wave_index - 1) * radius * 0.45 * head_width, radius * 0.78, radius * (0.25 - wave_index * 0.05)), Vector3(0, 0, (wave_index - 1) * 0.3), Vector3(radius * 0.42 * volume, radius * 0.22 * volume, radius * 0.65), hair)
+				index += 1
+		"afro":
+			index = _add_source_part(head, "HairPart_", index, "sphere", Vector3(0, radius * 0.62, -radius * 0.42), Vector3.ZERO, Vector3(radius * 1.32 * volume * head_width, radius * 1.15 * volume, radius * 1.22 * volume), hair)
+			_add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.05, 0.1, -0.04, 1.0, 0.42)
+		"braids":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.06, 0.1, -0.06)
+			for braid_index in 8:
+				var angle: float = PI * 0.15 + float(braid_index) / 7.0 * PI * 0.7
+				index = _add_source_part(head, "HairPart_", index, "limb", Vector3(cos(angle) * radius * 0.85 * head_width, -radius * 0.1, -sin(angle) * radius * 0.7), Vector3(0.15, 0, 0), Vector3(radius * 0.12, radius * 1.4 * volume, radius * 0.12), hair)
+		"dreads":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.08, 0.1, -0.06)
+			for dread_index in 10:
+				var angle: float = -PI * 0.05 + float(dread_index) / 9.0 * PI * 1.1
+				index = _add_source_part(head, "HairPart_", index, "limb", Vector3(cos(angle) * radius * 0.86 * head_width, radius * 0.05, -sin(angle) * radius * 0.75 + radius * 0.05), Vector3(0.1, 0, cos(angle) * 0.2), Vector3(radius * 0.2, radius * 1.7 * volume, radius * 0.2), hair)
+		"bun":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.04, 0.1)
+			_add_source_part(head, "HairPart_", index, "sphere", Vector3(0, radius * 0.9, -radius * 0.55), Vector3.ZERO, Vector3(radius * 0.38 * volume, radius * 0.36 * volume, radius * 0.38 * volume), hair)
+		"ponytail":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.05, 0.1)
+			index = _add_source_part(head, "HairPart_", index, "sphere", Vector3(0, radius * 0.45, -radius * 0.92), Vector3.ZERO, Vector3.ONE * radius * 0.16, Color(0.9, 0.2, 0.3))
+			_add_source_part(head, "HairPart_", index, "limb", Vector3(0, radius * 0.42, -radius), Vector3(0.35, 0, 0), Vector3(radius * 0.28, radius * 1.15 * volume, radius * 0.28), hair)
+		"quiff":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.04, 0.12)
+			_add_source_part(head, "HairPart_", index, "sphere", Vector3(0, radius * 0.92, radius * 0.45), Vector3(-0.5, 0, 0), Vector3(radius * 0.62 * head_width, radius * 0.36 * volume, radius * 0.52), hair)
+		"fringe":
+			index = _add_source_hair_cap(head, index, radius, head_width, volume, hair, 1.07, 0.1)
+			_add_source_part(head, "HairPart_", index, "box", Vector3(0, radius * 0.55, radius * 0.78), Vector3(-0.25, 0, 0), Vector3(radius * 1.45 * head_width, radius * 0.42, radius * 0.22), hair)
+		"parted":
+			for side in [1.0, -1.0]:
+				index = _add_source_part(head, "HairPart_", index, "hemi", Vector3(side * radius * 0.05, radius * 0.1, -radius * 0.04), Vector3(-0.4, 0, -side * 0.1), Vector3(radius * head_width, radius * 1.05 * (0.9 + 0.1 * volume), radius * 1.06), hair)
+		"cap":
+			index = _add_source_part(head, "HairPart_", index, "hemi", Vector3(0, radius * 0.22, -radius * 0.02), Vector3(-0.2, 0, 0), Vector3(radius * 1.1 * head_width, radius, radius * 1.1), hair)
+			_add_source_part(head, "HairPart_", index, "boxSharp", Vector3(0, radius * 0.4, radius), Vector3(-0.12, 0, 0), Vector3(radius * 1.2, radius * 0.07, radius * 0.75), hair)
+		_:
+			_add_source_hair_cap(head, index, radius, head_width, volume, hair)
+
+func _add_source_hair_cap(head: Node3D, index: int, radius: float, head_width: float, volume: float, hair: Color, scale_factor: float = 1.06, height: float = 0.1, back: float = -0.04, low: float = 1.0, tilt: float = 0.4) -> int:
+	var scale := Vector3(radius * scale_factor * head_width * (1.0 + 0.04 * (volume - 1.0)), radius * scale_factor * low * (0.92 + 0.12 * volume), radius * scale_factor * (1.0 + 0.03 * (volume - 1.0)))
+	return _add_source_part(head, "HairPart_", index, "hemi", Vector3(0, radius * height, radius * back), Vector3(-tilt, 0, 0), scale, hair)
+
+func _add_source_beard_parts(head: Node3D, p: Dictionary, appearance: Dictionary, hair: Color, skin: Color) -> void:
+	var style: String = str(appearance.get("beardStyle", "none"))
+	if style == "none":
+		return
+	var radius: float = float(p["R"])
+	var head_width: float = float(p["hw"])
+	var jaw_scale: float = float(appearance.get("jaw", 1.0)) if appearance.get("jaw", 1.0) else 1.0
+	var chin_scale: float = float(appearance.get("chin", 1.0)) if appearance.get("chin", 1.0) else 1.0
+	var beard_color: Color = _color(appearance.get("beardColor", ""), hair)
+	var stubble_color: Color = beard_color.lerp(skin, 0.55)
+	var index := 0
+	match style:
+		"stubble":
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.42, radius * 0.18), Vector3.ZERO, Vector3(radius * 0.66 * head_width * jaw_scale * 1.03, radius * 0.5 * chin_scale * 1.03, radius * 0.68 * 1.03), stubble_color)
+		"short":
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.45, radius * 0.18), Vector3.ZERO, Vector3(radius * 0.66 * head_width * jaw_scale * 1.06, radius * 0.5 * chin_scale * 1.06, radius * 0.68 * 1.06), beard_color)
+		"full":
+			index = _add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.5, radius * 0.18), Vector3.ZERO, Vector3(radius * 0.66 * head_width * jaw_scale * 1.1, radius * 0.5 * chin_scale * 1.1, radius * 0.68 * 1.1), beard_color)
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.31, radius * 0.88), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.04 * 1.6, radius * 0.07), beard_color)
+		"long":
+			index = _add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.5, radius * 0.18), Vector3.ZERO, Vector3(radius * 0.66 * head_width * jaw_scale * 1.1, radius * 0.5 * chin_scale * 1.1, radius * 0.68 * 1.1), beard_color)
+			index = _add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.31, radius * 0.88), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.064, radius * 0.07), beard_color)
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 1.05, radius * 0.42), Vector3(0.3, 0, 0), Vector3(radius * 0.42, radius * 0.5, radius * 0.3), beard_color)
+		"goatee":
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.78, radius * 0.62), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.2, radius * 0.22), beard_color)
+		"thinMustache":
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.31, radius * 0.88), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.04 * 0.9, radius * 0.07), beard_color)
+		"thickMustache":
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.31, radius * 0.88), Vector3.ZERO, Vector3(radius * 0.3, radius * 0.09, radius * 0.1), beard_color)
+		"mustacheGoatee":
+			index = _add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.31, radius * 0.88), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.04 * 1.4, radius * 0.07), beard_color)
+			_add_source_part(head, "BeardPart_", index, "sphere", Vector3(0, -radius * 0.78, radius * 0.62), Vector3.ZERO, Vector3(radius * 0.24, radius * 0.2, radius * 0.22), beard_color)
+		"sideburns":
+			for side in [1.0, -1.0]:
+				index = _add_source_part(head, "BeardPart_", index, "box", Vector3(side * radius * 0.86 * head_width, -radius * 0.12, radius * 0.12), Vector3.ZERO, Vector3(radius * 0.12, radius * 0.5, radius * 0.25), beard_color)
+
+func _add_source_part(parent: Node3D, prefix: String, index: int, shape: String, position: Vector3, rotation: Vector3, scale: Vector3, color: Color) -> int:
+	var instance := MeshInstance3D.new()
+	instance.name = prefix + str(index)
+	instance.mesh = _source_character_mesh(shape)
+	instance.position = position
+	instance.rotation = rotation
+	instance.scale = scale
+	instance.material_override = _material(color)
+	parent.add_child(instance)
+	return index + 1
+
+func _source_character_mesh(shape: String) -> Mesh:
+	var cache_key := "source_character:" + shape
+	if visual_meshes.has(cache_key):
+		return visual_meshes[cache_key]
+	var mesh: Mesh
+	match shape:
+		"sphere":
+			var sphere := SphereMesh.new()
+			sphere.radial_segments = 20
+			sphere.rings = 14
+			mesh = sphere
+		"sphereLow":
+			var sphere_low := SphereMesh.new()
+			sphere_low.radial_segments = 10
+			sphere_low.rings = 7
+			mesh = sphere_low
+		"hemi":
+			mesh = _source_hemisphere_mesh()
+		"box":
+			mesh = _source_rounded_box_mesh(0.16, 2)
+		"boxSharp":
+			mesh = _source_rounded_box_mesh(0.04, 1)
+		"cone":
+			mesh = _source_cone_mesh()
+		"limb":
+			mesh = _limb_mesh(0.74)
+		_:
+			mesh = _source_rounded_box_mesh(0.16, 2)
+	visual_meshes[cache_key] = mesh
+	return mesh
+
+func _source_hemisphere_mesh() -> Mesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var around := 18
+	var rings := 7
+	for row in range(rings + 1):
+		var phi: float = float(row) / float(rings) * PI * 0.5
+		for column in range(around + 1):
+			var theta: float = float(column) / float(around) * TAU
+			var normal := Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta))
+			surface.set_normal(normal)
+			surface.add_vertex(normal)
+	for row in rings:
+		for column in around:
+			var a: int = row * (around + 1) + column
+			var b: int = a + 1
+			var c: int = a + around + 1
+			var d: int = c + 1
+			surface.add_index(a)
+			surface.add_index(c)
+			surface.add_index(b)
+			surface.add_index(b)
+			surface.add_index(c)
+			surface.add_index(d)
+	return surface.commit()
+
+func _source_rounded_box_mesh(radius: float, divisions: int) -> Mesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segments: int = divisions * 2
+	var stride: int = segments + 1
+	var vertices_per_face: int = stride * stride
+	var faces: Array = [[0, 1, 2, 1], [0, 1, 2, -1], [1, 2, 0, 1], [1, 2, 0, -1], [2, 0, 1, 1], [2, 0, 1, -1]]
+	for face: Array in faces:
+		var axis: int = int(face[0])
+		var axis_one: int = int(face[1])
+		var axis_two: int = int(face[2])
+		var face_sign: float = float(face[3])
+		var base: int = faces.find(face) * vertices_per_face
+		for row in range(stride):
+			for column in range(stride):
+				var point := Vector3.ZERO
+				point[axis] = 0.5 * face_sign
+				point[axis_one] = (float(column) / float(segments) - 0.5) * face_sign
+				point[axis_two] = float(row) / float(segments) - 0.5
+				var closest := Vector3(
+					clampf(point.x, -0.5 + radius, 0.5 - radius),
+					clampf(point.y, -0.5 + radius, 0.5 - radius),
+					clampf(point.z, -0.5 + radius, 0.5 - radius)
+				)
+				var normal: Vector3 = (point - closest).normalized()
+				surface.set_normal(normal)
+				surface.add_vertex(closest + normal * radius)
+		for row in segments:
+			for column in segments:
+				var a: int = base + row * stride + column
+				var b: int = a + 1
+				var c: int = a + stride
+				var d: int = c + 1
+				surface.add_index(a)
+				surface.add_index(c)
+				surface.add_index(b)
+				surface.add_index(b)
+				surface.add_index(c)
+				surface.add_index(d)
+	return surface.commit()
+
+func _source_cone_mesh() -> Mesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segments := 10
+	for row in 2:
+		var vertical: float = 1.0 - float(row)
+		var radius: float = 0.5 * float(row)
+		for column in range(segments + 1):
+			var angle: float = float(column) / float(segments) * TAU
+			var normal := Vector3(cos(angle), 0.5, sin(angle)).normalized()
+			surface.set_normal(normal)
+			surface.add_vertex(Vector3(cos(angle) * radius, vertical, sin(angle) * radius))
+	for column in segments:
+		var a: int = column
+		var b: int = a + 1
+		var c: int = a + segments + 1
+		var d: int = c + 1
+		surface.add_index(a)
+		surface.add_index(c)
+		surface.add_index(b)
+		surface.add_index(b)
+		surface.add_index(c)
+		surface.add_index(d)
+	return surface.commit()
 
 func _torso_mesh(shape: String) -> Mesh:
 	var cache_key := "torso:" + shape
