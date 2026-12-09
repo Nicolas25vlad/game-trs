@@ -79,6 +79,10 @@ var wall: Variant = null
 var lastGoal: Variant = null
 var endReason: Variant = null
 var done := false
+var breakKind: Variant = null
+var waitReplay := false
+var pensGoalFlag := false
+var shootoutWait := 0.0
 var highlights: Array = []
 var rec: Dictionary
 var ai: Variant = null
@@ -1647,3 +1651,250 @@ func penalty_kick(taker: Dictionary, options: Dictionary) -> void:
 	event("penalty_kick", {"team": team_index, "pid": taker["id"]})
 	if pens != null and pens.get("active", false):
 		pens["kickT"] = time
+
+func period_end() -> float:
+	var current_period: Variant = period()
+	if current_period == null:
+		return 0.0
+	return float(current_period["start"]) + float(current_period["len"]) + float(added.get(current_period["id"], 0.0))
+
+func update_clock(stopped: bool = false) -> void:
+	var current_period: Variant = period()
+	if current_period == null:
+		return
+	clock += DT * clockRate
+	var period_id: String = str(current_period["id"])
+	if not added.get(period_id, 0.0) and clock > float(current_period["start"]) + float(current_period["len"]) - 60.0 and not current_period.get("golden", false) and mode.get("rules", {}).get("addedTime", true) != false:
+		var base := 0.0 if small else 60.0 + stoppage * 0.7 + random_value() * 90.0
+		added[period_id] = roundi(clampf(base, 60.0, 360.0) / 60.0) * 60
+		stoppage = 0.0
+		event("added", {"min": added[period_id] / 60.0})
+	if clock < period_end():
+		return
+	var owner: Variant = ball["owner"]
+	var danger: bool = phase == "play" and owner != null and relative_x(owner["team"], ball["x"]) > P["L"] * 0.55
+	if danger and clock < period_end() + (6.0 if small else 40.0) * clockRate:
+		return
+	if phase == "goal":
+		return
+	end_period()
+
+func end_period() -> void:
+	var current_period: Dictionary = period()
+	fx_add("whistle", {"long": true})
+	event("period_end", {"id": current_period["id"]})
+	ball["owner"] = null
+	gkHolding = null
+	restart = null
+	var regulation_end: bool = pi >= int(mode["periods"]) - 1
+	var scores_level: bool = score[0] == score[1]
+	var knockout: Variant = opts.get("knockout")
+	if current_period.get("golden", false) or current_period["id"] == "et2" or regulation_end and not current_period.get("extra", false):
+		if scores_level and knockout is Dictionary and pi < periods.size() - 1:
+			pi += 1
+			phase = "break"
+			breakKind = "pre_extra"
+			return
+		if scores_level and knockout is Dictionary and knockout.get("shootout", true):
+			phase = "break"
+			breakKind = "pre_shootout"
+			return
+		finish("time")
+		return
+	pi += 1
+	phase = "break"
+	breakKind = "extra_half" if current_period["id"] == "et1" else "half"
+
+func resume() -> void:
+	if phase != "break":
+		return
+	var break_kind: Variant = breakKind
+	breakKind = null
+	if break_kind == "pre_shootout":
+		start_shootout()
+		return
+	var next_period: Dictionary = period()
+	if next_period.get("half") == "second" or next_period["id"] == "et2":
+		teams[0]["dir"] *= -1
+		teams[1]["dir"] *= -1
+	var kickoff_team := 1 if next_period["id"] == "second" or next_period["id"] == "et2" else 0
+	clock = float(next_period["start"])
+	setup_kickoff(kickoff_team, true)
+
+func finish(reason: String) -> void:
+	phase = "fulltime"
+	endReason = reason
+	done = true
+	fx_add("whistle", {"final": true})
+	event("fulltime", {"score": score.duplicate()})
+	if ai != null:
+		ai.fulltime()
+
+func winner() -> Variant:
+	if score[0] != score[1]:
+		return "home" if score[0] > score[1] else "away"
+	if pens != null and pens.get("decided", false):
+		return pens["winner"]
+	return null
+
+func kickoff_after_goal() -> void:
+	if phase != "goal":
+		return
+	var goal: Variant = lastGoal
+	waitReplay = false
+	var end_goals := int(mode.get("endGoals", 0))
+	if end_goals > 0 and maxi(score[0], score[1]) >= end_goals:
+		finish("goals")
+		return
+	var current_period: Variant = period()
+	if current_period != null and current_period.get("golden", false):
+		finish("golden")
+		return
+	if clock >= period_end():
+		end_period()
+		return
+	setup_kickoff(opponent(goal["team"]) if goal != null else 0, false)
+
+func start_shootout() -> void:
+	var kicks := int(mode.get("shootoutKicks", 5))
+	if kicks == 0:
+		kicks = 5
+	pens = {
+		"active": true,
+		"kicks": kicks,
+		"home": 0,
+		"away": 0,
+		"list": [],
+		"next": 0,
+		"decided": false,
+		"winner": null,
+		"first": 0 if random_value() < 0.5 else 1,
+		"kickT": 0.0
+	}
+	phase = "shootout"
+	event("shootout")
+	teams[0]["dir"] = 1
+	teams[1]["dir"] = 1
+	next_penalty()
+
+func next_penalty() -> void:
+	var shootout: Dictionary = pens
+	var team_index: int = (int(shootout["first"]) + int(shootout["next"])) % 2
+	var order := on_pitch(team_index)
+	order = order.filter(func(player: Dictionary) -> bool: return not player["gk"])
+	for index in range(1, order.size()):
+		var player: Dictionary = order[index]
+		var player_score := float(player["a"]["finishing"]) + float(player["a"]["composure"])
+		var insert_at := index
+		while insert_at > 0:
+			var previous: Dictionary = order[insert_at - 1]
+			var previous_score := float(previous["a"]["finishing"]) + float(previous["a"]["composure"])
+			if player_score <= previous_score:
+				break
+			order[insert_at] = previous
+			insert_at -= 1
+		order[insert_at] = player
+	var order_index := int(floor(float(shootout["next"]) / 2.0)) % order.size()
+	var taker: Dictionary = order[order_index]
+	teams[0]["dir"] = 1
+	teams[1]["dir"] = 1
+	var keeper: Variant = goalkeeper(1 - team_index)
+	for player: Dictionary in all_players():
+		if player["off"]:
+			continue
+		var x: float = clampf(-4.0 + float(player["slot"] % 5) * 1.2, -P["L"], P["L"]) * (0.4 if small else 1.0)
+		var z: float = -2.0 + floor(float(player["slot"]) / 5.0) * 1.5 + (4.0 if player["team"] == 1 else 0.0)
+		player["x"] = x
+		player["px"] = x
+		player["z"] = z
+		player["pz"] = z
+		player["vx"] = 0.0
+		player["vz"] = 0.0
+		player["ai"]["tx"] = x
+		player["ai"]["tz"] = z
+	if keeper != null:
+		keeper["x"] = P["L"] - 0.3
+		keeper["px"] = keeper["x"]
+		keeper["z"] = 0.0
+		keeper["pz"] = 0.0
+		keeper["ai"]["tx"] = keeper["x"]
+		keeper["ai"]["tz"] = 0.0
+		keeper["f"] = PI
+	var restart_info := {
+		"type": "penalty",
+		"team": team_index,
+		"x": P["L"] - P["penSpot"],
+		"z": 0.0,
+		"tx": P["L"] - P["penSpot"] - 1.6,
+		"tz": 0.0,
+		"face": 0.0,
+		"ready": false,
+		"t": time,
+		"shootout": true,
+		"taker": taker
+	}
+	restart = restart_info
+	taker["x"] = restart_info["tx"] - 2.0
+	taker["px"] = taker["x"]
+	taker["z"] = 0.0
+	taker["pz"] = 0.0
+	taker["ai"]["tx"] = restart_info["tx"]
+	taker["ai"]["tz"] = 0.0
+	phase = "restart"
+	ball["x"] = restart_info["x"]
+	ball["z"] = 0.0
+	ball["y"] = BALL_RADIUS
+	ball["vx"] = 0.0
+	ball["vy"] = 0.0
+	ball["vz"] = 0.0
+	ball["owner"] = null
+	ball["frozen"] = true
+	goalLock = 0.0
+	save = null
+	for controller: Dictionary in humans:
+		if controller["ti"] == team_index:
+			controlled(controller, taker)
+		elif keeper != null:
+			controlled(controller, keeper)
+
+func shootout_step() -> void:
+	if pens == null or not pens.get("active", false) or not pens.get("kickT", 0.0):
+		return
+	var elapsed := time - float(pens["kickT"])
+	var ended: bool = elapsed > 3.2 or pensGoalFlag or elapsed > 0.8 and Vector2(ball["vx"], ball["vz"]).length() < 1.5
+	if not ended:
+		return
+	var scored := pensGoalFlag
+	pensGoalFlag = false
+	var team_index: int = (int(pens["first"]) + int(pens["next"])) % 2
+	pens["list"].append({"team": team_index, "ok": scored})
+	phase = "restart"
+	restart = null
+	ball["frozen"] = true
+	if scored:
+		pens["away" if team_index == 1 else "home"] += 1
+	pens["next"] += 1
+	pens["kickT"] = 0.0
+	event("shootout_kick", {"team": team_index, "ok": scored})
+	var home_kicks := 0
+	var away_kicks := 0
+	for kick: Dictionary in pens["list"]:
+		if kick["team"] == 0:
+			home_kicks += 1
+		else:
+			away_kicks += 1
+	var kicks_needed: int = pens["kicks"]
+	var home_remaining := maxi(0, kicks_needed - home_kicks)
+	var away_remaining := maxi(0, kicks_needed - away_kicks)
+	if home_kicks <= kicks_needed or away_kicks <= kicks_needed:
+		if pens["home"] + home_remaining < pens["away"] or pens["away"] + away_remaining < pens["home"]:
+			pens["decided"] = true
+	if not pens["decided"] and home_kicks >= kicks_needed and away_kicks >= kicks_needed and home_kicks == away_kicks and pens["home"] != pens["away"]:
+		pens["decided"] = true
+	if pens["decided"]:
+		pens["winner"] = "home" if pens["home"] > pens["away"] else "away"
+		pens["active"] = false
+		ball["frozen"] = false
+		finish("pens")
+		return
+	shootoutWait = time + 1.4
