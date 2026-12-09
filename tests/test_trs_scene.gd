@@ -24,6 +24,15 @@ func _run() -> void:
 	_check(state.steps == initial_steps + 1, "scene advances one simulation tick per physics callback")
 	var camera: Camera3D = view.get_node_or_null("BroadcastCamera")
 	_check(camera != null and camera.physics_interpolation_mode == Node.PHYSICS_INTERPOLATION_MODE_OFF, "render-updated broadcast camera disables physics interpolation")
+	_check(view.has_method("_head_mesh"), "scene exposes source-compatible procedural head geometry")
+	if view.has_method("_head_mesh"):
+		var round_head: Mesh = view.call("_head_mesh", "round")
+		var long_head: Mesh = view.call("_head_mesh", "long")
+		_check(round_head != null and long_head != null and long_head.get_aabb().size.y > round_head.get_aabb().size.y, "appearance head shape changes the source superellipsoid silhouette")
+	_check(view.has_method("_limb_mesh"), "scene exposes source-compatible tapered limb geometry")
+	if view.has_method("_limb_mesh"):
+		var limb: Mesh = view.call("_limb_mesh", 0.74)
+		_check(limb != null and absf(limb.get_aabb().size.y - 1.0) < 0.0001, "tapered limb mesh preserves the original unit vertical span")
 	_check(view.get_node_or_null("Ball") is Node3D, "scene displays the match ball")
 	Input.action_press("move_right")
 	var command: Dictionary = view.call("_read_local_command")

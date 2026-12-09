@@ -379,11 +379,11 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 	_add_ellipsoid(model, "Shorts", Vector3(0, -0.02, 0), Vector3(p["hipW"] * 3.7, 0.3, p["hipW"] * 2.9), shorts)
 	if belly > 0.0:
 		_add_ellipsoid(model, "Belly", Vector3(0, 0.08 + p["torso"] * 0.3, p["TD"] * 0.12 + belly * 0.035), Vector3(p["TW"] * 0.36 * (1 + belly * 0.25), p["torso"] * 0.28, p["TD"] * 0.2 + belly * 0.07), shirt)
-	var chest_top: float = 0.08 + p["torso"]
-	_add_cylinder(model, "Neck", Vector3(0, chest_top + p["neck"] * 0.5, 0), p["neck"] * 0.11, p["neck"], skin)
-	var head_y: float = chest_top + p["neck"] * 2.0 + p["R"] * 0.92
+	var neck_base: float = 0.08 + float(p["torso"]) * 0.96
+	_add_cylinder(model, "Neck", Vector3(0, neck_base + p["neck"] * 0.5, 0), p["neck"] * 0.11, p["neck"], skin)
+	var head_y: float = neck_base + p["neck"] + p["R"] * 0.92
 	var head_size := Vector3(p["R"] * p["hw"], p["R"], p["R"] * 0.98)
-	_add_ellipsoid(model, "Head", Vector3(0, head_y, 0), head_size, skin)
+	_add_mesh(model, "Head", _head_mesh(str(appearance.get("headShape", "round"))), Vector3(0, head_y, 0.01), head_size, skin)
 	if appearance.get("hairStyle", "short") != "bald":
 		_add_ellipsoid(model, "Hair", Vector3(0, head_y + p["R"] * 0.55, -p["R"] * 0.1), Vector3(p["R"] * p["hw"] * 1.04, p["R"] * 0.52, p["R"]), hair)
 	for sign in [-1.0, 1.0]:
@@ -392,14 +392,16 @@ func _add_source_character_parts(model: Node3D, p: Dictionary, appearance: Dicti
 	var shoulder_y: float = 0.08 + p["torso"] * 0.86
 	for side in [-1.0, 1.0]:
 		var shoulder_x: float = side * p["TW"] * 0.47
-		_add_ellipsoid(model, "Sleeve", Vector3(shoulder_x, shoulder_y - p["UA"] * 0.26, 0), Vector3(p["rUA"] * 2.3, p["UA"] * 0.56, p["rUA"] * 2.3), shirt)
-		_add_ellipsoid(model, "Forearm", Vector3(shoulder_x, shoulder_y - p["UA"] * 0.78, 0), Vector3(p["rFA"] * 2.1, p["FA"] * 0.7, p["rFA"] * 2.1), skin)
+		var limb_mesh: Mesh = _limb_mesh(0.74)
+		_add_mesh(model, "Sleeve", limb_mesh, Vector3(shoulder_x, shoulder_y, 0), Vector3(p["rUA"] * 2.45, p["UA"] * 0.56, p["rUA"] * 2.45), shirt)
+		_add_mesh(model, "Forearm", limb_mesh, Vector3(shoulder_x, shoulder_y - p["UA"] * 0.3, 0), Vector3(p["rUA"] * 2.0, p["UA"] * 0.72, p["rUA"] * 2.0), skin)
 		_add_ellipsoid(model, "Hand", Vector3(shoulder_x, shoulder_y - p["UA"] - p["FA"] * 0.85, 0), Vector3(0.095, 0.12, 0.06), skin)
 		var hip_x: float = side * p["hipW"] * 0.95
-		_add_cylinder(model, "ShortsLeg", Vector3(hip_x, -p["TL"] * 0.22, 0), p["rT"] * 1.2, p["TL"] * 0.55, shorts)
-		_add_cylinder(model, "Thigh", Vector3(hip_x, -p["TL"] * 0.58, 0), p["rT"], p["TL"] * 0.78, skin)
-		_add_ellipsoid(model, "Knee", Vector3(hip_x, -p["TL"], 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
-		_add_cylinder(model, "Shin", Vector3(hip_x, -p["TL"] - p["SL"] * 0.52, 0), p["rS"] * 1.1, p["SL"] * 0.86, socks)
+		_add_mesh(model, "ShortsLeg", limb_mesh, Vector3(hip_x, -0.02, 0), Vector3(p["rT"] * 2.55, p["TL"] * 0.5, p["rT"] * 2.55), shorts)
+		_add_mesh(model, "Thigh", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] * 0.25, 0), Vector3(p["rT"] * 2.0, p["TL"] * 0.8, p["rT"] * 2.0), skin)
+		_add_ellipsoid(model, "Knee", Vector3(hip_x, -0.02 - p["TL"], 0.01), Vector3(p["rT"] * 0.9, p["rT"] * 0.95, p["rT"] * 0.9), skin)
+		_add_mesh(model, "LowerLeg", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] + 0.02, 0), Vector3(p["rS"] * 2.0, p["SL"] * 0.28, p["rS"] * 2.0), skin)
+		_add_mesh(model, "Shin", limb_mesh, Vector3(hip_x, -0.02 - p["TL"] - p["SL"] * 0.15, 0), Vector3(p["rS"] * 2.25, p["SL"] * 0.86, p["rS"] * 2.1), socks)
 		_add_ellipsoid(model, "Boot", Vector3(hip_x, -p["TL"] - p["SL"] - p["FH"] * 0.55, p["foot"] * 0.25), Vector3(0.1, p["FH"] * 0.42, p["foot"] * 0.55), boot)
 	_add_ellipsoid(model, "Collar", Vector3(0, 0.08 + p["torso"] * 0.94, 0), Vector3(p["TW"] * 0.28, 0.025, p["TD"] * 0.32), trim)
 
@@ -454,6 +456,121 @@ func _torso_mesh(shape: String) -> Mesh:
 	visual_meshes[cache_key] = mesh
 	return mesh
 
+
+func _head_mesh(shape: String) -> Mesh:
+	var kind := shape if shape in ["round", "oval", "square", "long", "heart", "wide"] else "round"
+	var cache_key := "head:" + kind
+	if visual_meshes.has(cache_key):
+		return visual_meshes[cache_key]
+	var exponent := Vector2.ONE
+	match kind:
+		"square":
+			exponent = Vector2(0.42, 0.42)
+		"wide":
+			exponent = Vector2(0.8, 0.8)
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for row in range(17):
+		var v := float(row) / 16.0
+		var phi := v * PI
+		var sp := sin(phi)
+		var cp := cos(phi)
+		for column in range(23):
+			var theta := float(column) / 22.0 * TAU
+			var cx := cos(theta)
+			var sz := sin(theta)
+			var x := _signed_power(sp, exponent.x) * _signed_power(cx, exponent.y)
+			var y := _signed_power(cp, exponent.x)
+			var z := _signed_power(sp, exponent.x) * _signed_power(sz, exponent.y)
+			match kind:
+				"oval":
+					x *= 0.9
+					y *= 1.1
+					z *= 0.94
+				"long":
+					x *= 0.84
+					y *= 1.24
+					z *= 0.92
+				"heart":
+					x *= 0.78 + 0.22 * (y + 1.0) / 2.0
+					y *= 1.06
+					z *= 0.95
+				"wide":
+					x *= 1.13
+					y *= 0.96
+				"square":
+					x *= 0.98
+					y *= 1.02
+					z *= 0.92
+			var normal := Vector3(
+				_signed_power(sp, 2.0 - exponent.x) * _signed_power(cx, 2.0 - exponent.y),
+				_signed_power(cp, 2.0 - exponent.x),
+				_signed_power(sp, 2.0 - exponent.x) * _signed_power(sz, 2.0 - exponent.y)
+			).normalized()
+			surface.set_normal(normal)
+			surface.add_vertex(Vector3(x, y, z))
+	for row in range(16):
+		for column in range(22):
+			var a := row * 23 + column
+			var b := a + 1
+			var c := a + 23
+			var d := c + 1
+			surface.add_index(a)
+			surface.add_index(c)
+			surface.add_index(b)
+			surface.add_index(b)
+			surface.add_index(c)
+			surface.add_index(d)
+	var mesh := surface.commit()
+	visual_meshes[cache_key] = mesh
+	return mesh
+
+func _limb_mesh(taper: float) -> Mesh:
+	var cache_key := "limb:" + str(taper)
+	if visual_meshes.has(cache_key):
+		return visual_meshes[cache_key]
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for row in range(13):
+		var y: float
+		var radius: float
+		var normal_y := 0.0
+		var angle := float(row) * PI / 4.0
+		if row <= 2:
+			y = -0.12 * (1.0 - sin(angle))
+			radius = 0.5 * sin(angle) + 0.001
+			normal_y = cos(angle)
+		elif row >= 10:
+			angle = float(12 - row) * PI / 4.0
+			y = -1.0 + 0.12 * (1.0 - sin(angle))
+			radius = 0.5 * taper * sin(angle) + 0.001
+			normal_y = -cos(angle)
+		else:
+			var t := float(row - 2) / 8.0
+			y = -0.12 - t * 0.76
+			radius = 0.5 * (1.0 + (taper - 1.0) * t) * (1.0 + sin(t * PI) * 0.06)
+		for column in range(13):
+			var theta := float(column) / 12.0 * TAU
+			var cx := cos(theta)
+			var sz := sin(theta)
+			var normal := Vector3(cx * (1.0 - absf(normal_y)), normal_y, sz * (1.0 - absf(normal_y))).normalized()
+			surface.set_normal(normal)
+			surface.add_vertex(Vector3(cx * radius, y, sz * radius))
+	for row in range(12):
+		for column in range(12):
+			var a := row * 13 + column
+			var b := a + 1
+			var c := a + 13
+			var d := c + 1
+			surface.add_index(a)
+			surface.add_index(c)
+			surface.add_index(b)
+			surface.add_index(b)
+			surface.add_index(c)
+			surface.add_index(d)
+	var mesh := surface.commit()
+	visual_meshes[cache_key] = mesh
+	return mesh
 func _signed_power(value: float, exponent: float) -> float:
 	return signf(value) * pow(absf(value), exponent)
 
