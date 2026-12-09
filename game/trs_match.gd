@@ -1161,3 +1161,62 @@ func give_card(player: Dictionary, initial_color: String) -> void:
 	teams[team_index]["sentOff"] += 1
 	if ai != null:
 		ai.reshape(team_index)
+
+func tackle_player(player: Dictionary) -> bool:
+	if player["tackleCool"] > time or player["down"] > time or player["lock"] > time:
+		return false
+	var distance := Vector2(ball["x"] - player["x"], ball["z"] - player["z"]).length()
+	var carrier: Variant = ball["owner"]
+	player["tackleCool"] = time + 0.55
+	player["act"] = {"clip": "tackle", "t0": time, "t1": time + 0.55, "p": {}}
+	player["lock"] = time + 0.32
+	stats[player["team"]]["tackles"] += 1
+	player["st"]["tackles"] += 1
+	if distance > 2.0:
+		player["lock"] = time + 0.55
+		return true
+	if carrier == null or carrier["team"] == player["team"]:
+		if distance < 1.2:
+			kick_loose(player, 4.0)
+		return true
+	var from_behind := absf(_angle_difference(atan2(player["z"] - carrier["z"], player["x"] - carrier["x"]), carrier["f"])) > 2.2
+	var difficulty: Dictionary = diff[teams[player["team"]]["side"]]
+	var probability: float = 0.5 + (float(player["a"]["tackling"]) * 0.65 + float(player["a"]["marking"]) * 0.15 - float(carrier["a"]["dribbling"]) * 0.45 - float(carrier["a"]["ballControl"]) * 0.3) * 0.9
+	probability -= 0.22 if float(carrier.get("shield", 0.0)) > time else 0.0
+	probability -= 0.06 if carrier["sp"] > 5.5 else 0.0
+	probability += 0.1 if distance < 1.0 else 0.0
+	probability = clampf(probability * (1.0 if player["human"] != null else difficulty["tackleSkill"]), 0.08, 0.88)
+	var roll := random_value()
+	if from_behind and roll < 0.22 + player["a"]["aggression"] * 0.15:
+		foul(player, carrier, {"kind": "tackle", "sev": 0.45 + player["a"]["aggression"] * 0.3})
+		return true
+	if roll < probability:
+		carrier["beaten"] = 0.0
+		stats[player["team"]]["tackleOk"] += 1
+		if random_value() < 0.55:
+			gain_ball(player, "tackle")
+		else:
+			kick_loose(player, 4.5)
+		carrier["lock"] = time + 0.35
+		carrier["act"] = {"clip": "stumble", "t0": time, "t1": time + 0.6, "p": {}}
+		return true
+	if roll < probability + 0.05 + player["a"]["aggression"] * 0.05:
+		foul(player, carrier, {"kind": "tackle", "sev": 0.25 + player["a"]["aggression"] * 0.25})
+		return true
+	player["lock"] = time + 0.65
+	player["beaten"] = time + 0.8
+	player["act"] = {"clip": "beaten", "t0": time, "t1": time + 0.7, "p": {}}
+	return true
+
+func kick_loose(player: Dictionary, speed: float, sliding: bool = false) -> void:
+	var angle: float = float(player["f"]) + gaussian_value() * 0.7
+	ball["owner"] = null
+	ball["vx"] = cos(angle) * speed
+	ball["vz"] = sin(angle) * speed
+	ball["vy"] = 0.5 if sliding else 0.8 + random_value()
+	ball["spin"] = 0.0
+	ball["topspin"] = 0.0
+	set_last(player)
+	player["touchCool"] = time + 0.25
+	intended = null
+	fx_add("tackle")

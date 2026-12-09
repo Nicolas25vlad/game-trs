@@ -149,6 +149,27 @@ func _initialize() -> void:
 	_check(is_equal_approx(header_match.ball["vy"], 2.6675995147133285) and header_match.ball["lastKick"]["header"], "header height and shot metadata match source")
 	_check(header_player["act"]["clip"] == "jump_header" and header_player["lock"] == 0.45, "header action timing matches source")
 
+	var tackle_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	_check(tackle_match.has_method("tackle_player"), "native match exposes source standing tackle")
+	if not tackle_match.has_method("tackle_player"):
+		quit(1)
+		return
+	var tackler: Dictionary = tackle_match.teams[0].players[5]
+	var carrier: Dictionary = tackle_match.teams[1].players[9]
+	tackler["x"] = 0.0
+	tackler["z"] = 0.0
+	tackler["f"] = 0.0
+	carrier["x"] = 1.0
+	carrier["z"] = 0.0
+	carrier["f"] = PI
+	tackle_match.ball["owner"] = carrier
+	tackle_match.ball["x"] = 0.5
+	tackle_match.ball["z"] = 0.0
+	var tackle_result: bool = tackle_match.tackle_player(tackler)
+	_check(tackle_result and tackle_match.ball["owner"] == tackler, "fixed-seed standing tackle wins the source challenge")
+	_check(tackle_match.stats[0]["tackleOk"] == 1 and tackler["act"]["clip"] == "tackle", "successful tackle increments team statistics and action")
+	_check(carrier["act"]["clip"] == "stumble" and carrier["lock"] == 0.35, "beaten carrier receives source stumble timing")
+
 	var untouched: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var unowned: Dictionary = untouched.teams[0].players[9]
 	untouched.ball["vx"] = 3.0
