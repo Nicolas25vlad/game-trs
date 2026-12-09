@@ -1282,3 +1282,86 @@ func nearest_opponent_within(player: Dictionary, radius: float) -> Variant:
 			nearest_distance = distance
 			nearest_player = opponent
 	return nearest_player
+
+func shield_player(player: Dictionary) -> void:
+	player["shield"] = time + 0.35
+
+func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, direction_z: float) -> bool:
+	if ball["owner"] != player or player["lock"] > time or float(player.get("skillCool", 0.0)) > time:
+		return false
+	var definitions: Dictionary = {
+		"cut": ["skill_direction", 0.45, 0.15],
+		"stepover": ["skill_stepover", 1.1, 0.35],
+		"bodyfeint": ["skill_short", 0.55, 0.2],
+		"turn": ["skill_turn", 0.75, 0.3],
+		"elastico": ["skill_elastico", 0.6, 0.55],
+		"nutmeg": ["skill_nutmeg", 0.6, 0.5],
+		"sombrero": ["skill_sombrero", 0.8, 0.6],
+		"rainbow": ["skill_rainbow", 0.9, 0.65],
+		"drag": ["skill_drag", 0.5, 0.15],
+		"burst": ["skill_speed", 0.45, 0.25],
+		"short": ["skill_short", 0.45, 0.1],
+		"fakeshot": ["skill_flick", 0.6, 0.3],
+	}
+	var definition: Array = definitions.get(skill_name, definitions["short"])
+	var duration := float(definition[1])
+	player["act"] = {"clip": definition[0], "t0": time, "t1": time + duration, "p": {}}
+	player["skillCool"] = time + duration + 0.15
+	var opponent_info: Variant = nearest(opponent(player["team"]), player["x"], player["z"])
+	var close_opponent: bool = opponent_info != null and opponent_info["d"] < 3.2
+	var opponent_player: Variant = opponent_info["p"] if opponent_info != null else null
+	var skill_score := float(player["a"]["dribbling"]) * 0.6 + float(player["a"]["ballControl"]) * 0.25 + float(player["a"]["agility"]) * 0.15
+	var success_chance := 0.55 + skill_score * 0.55 - float(definition[2]) * 0.6
+	if close_opponent:
+		success_chance -= float(opponent_player["a"]["marking"]) * 0.25
+	else:
+		success_chance += 0.25
+	var success := random_value() < clampf(success_chance, 0.08, 0.95)
+	var angle: float = float(player["f"]) if direction_x == 0.0 and direction_z == 0.0 else atan2(direction_z, direction_x)
+	match skill_name:
+		"cut", "drag", "turn", "burst", "short":
+			var move_angle: float = angle
+			if skill_name == "drag":
+				move_angle = player["f"] + PI
+			elif skill_name == "turn":
+				var turn_direction := signf(_angle_difference(angle, player["f"]))
+				if turn_direction == 0.0:
+					turn_direction = 1.0
+				move_angle = player["f"] + PI * 0.85 * turn_direction
+			player["f"] = move_angle
+			var speed := maxf(float(player["sp"]), 5.0) + 1.6 if skill_name == "burst" else maxf(2.2, float(player["sp"]) * 0.6)
+			player["vx"] = cos(move_angle) * speed
+			player["vz"] = sin(move_angle) * speed
+		"nutmeg", "sombrero", "rainbow":
+			var speed := 7.0 if skill_name == "nutmeg" else 6.0
+			ball["owner"] = null
+			ball["vx"] = cos(player["f"]) * speed
+			ball["vz"] = sin(player["f"]) * speed
+			ball["vy"] = 0.0 if skill_name == "nutmeg" else 4.6 if skill_name == "rainbow" else 4.1
+			set_last(player)
+			player["touchCool"] = time + 0.25
+			if success and close_opponent:
+				opponent_player["beaten"] = time + 1.1
+				opponent_player["lock"] = time + 0.55
+				opponent_player["act"] = {"clip": "beaten_nutmeg" if skill_name == "nutmeg" else "beaten", "t0": time, "t1": time + 0.8, "p": {}}
+				player["st"]["dribbles"] += 1
+				event("skill", {"team": player["team"], "pid": player["id"], "name": skill_name})
+			elif close_opponent:
+				ball["vx"] *= 0.2
+				ball["vz"] *= 0.2
+				ball["vy"] *= 0.3
+			return true
+	if close_opponent:
+		if success:
+			opponent_player["beaten"] = time + (0.8 if skill_name in ["stepover", "elastico", "bodyfeint"] else 0.55)
+			opponent_player["lock"] = maxf(opponent_player["lock"], time + 0.35)
+			opponent_player["vx"] += cos(player["f"] + PI / 2.0) * 2.0
+			opponent_player["vz"] += sin(player["f"] + PI / 2.0) * 2.0
+			player["st"]["dribbles"] += 1
+			event("skill", {"team": player["team"], "pid": player["id"], "name": skill_name})
+		elif random_value() < 0.35 + player["a"]["tackling"] * 0.3:
+			kick_loose(player, 3.2)
+	if skill_name == "fakeshot" and close_opponent and success:
+		opponent_player["lock"] = time + 0.6
+		opponent_player["act"] = {"clip": "block", "t0": time, "t1": time + 0.6, "p": {}}
+	return true

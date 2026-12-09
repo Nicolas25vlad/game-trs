@@ -195,6 +195,33 @@ func _initialize() -> void:
 	_check(slide_match.ball["owner"] == null and is_equal_approx(slide_match.ball["vx"], 6.868028620248238) and is_equal_approx(slide_match.ball["vz"], -1.8561709166633429), "fixed-seed slide contact produces source loose-ball velocity")
 	_check(slide_carrier["act"]["clip"] == "fall_slide" and slide_carrier["down"] == 1.0 and slide_match.stats[0]["tackleOk"] == 1, "slide contact knocks carrier down and records tackle")
 
+	var skill_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
+	_check(skill_match.has_method("dribble_skill") and skill_match.has_method("shield_player"), "native match exposes source shielding and dribble skills")
+	if not skill_match.has_method("dribble_skill") or not skill_match.has_method("shield_player"):
+		quit(1)
+		return
+	var skilled_player: Dictionary = skill_match.teams[0].players[5]
+	var skill_opponent: Dictionary = skill_match.teams[1].players[9]
+	skilled_player["x"] = 0.0
+	skilled_player["z"] = 0.0
+	skilled_player["f"] = 0.0
+	skill_opponent["x"] = 0.8
+	skill_opponent["z"] = 0.0
+	skill_opponent["f"] = PI
+	for opponent: Dictionary in skill_match.teams[1]["players"]:
+		if opponent != skill_opponent:
+			opponent["x"] = -40.0
+			opponent["z"] = 30.0
+	skill_match.ball["owner"] = skilled_player
+	skill_match.ball["x"] = 0.2
+	skill_match.ball["y"] = 0.11
+	_check(skill_match.dribble_skill(skilled_player, "nutmeg", 1.0, 0.0), "eligible player executes source nutmeg")
+	_check(skill_match.ball["owner"] == null and skill_match.ball["vx"] == 7.0 and skill_match.ball["vy"] == 0.0, "successful nutmeg sends ball forward at source speed")
+	_check(skill_opponent["act"]["clip"] == "beaten_nutmeg" and skill_opponent["lock"] == 0.55, "successful close skill beats opponent with source timing")
+	_check(skilled_player["st"]["dribbles"] == 1 and skill_match.events.back()["name"] == "nutmeg", "successful skill records dribble and event")
+	skill_match.shield_player(skilled_player)
+	_check(skilled_player["shield"] == 0.35, "shield applies source protection window")
+
 	var untouched: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var unowned: Dictionary = untouched.teams[0].players[9]
 	untouched.ball["vx"] = 3.0
