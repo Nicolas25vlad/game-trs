@@ -7,7 +7,7 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	var packed: PackedScene = load("res://main.tscn")
+	var packed: PackedScene = load("res://game/trs_match.tscn")
 	_check(packed != null, "native match scene is loadable")
 	if packed == null:
 		quit(1)
