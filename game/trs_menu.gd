@@ -2,10 +2,13 @@ extends Control
 class_name TRSMenu
 
 signal home_action_requested(action: StringName)
+const MATCH_SCENE := preload("res://game/trs_match.tscn")
 
 const COVER_IMAGE := preload("res://assets/branding/TRS26_FOTO.webp")
 const MENU_BACKGROUND := preload("res://assets/branding/menu_fundo.webp")
-const GAME_LOGO := preload("res://assets/branding/logo.webp")
+const GAME_LOGO := preload("res://assets/branding/game_logo.png")
+const STUDIO_LOGO := preload("res://assets/branding/studio_logo.png")
+static var _intro_shown := false
 const GOLD_BALL := preload("res://assets/branding/BOLA_DE_OURO.webp")
 const CUP_TROPHY := preload("res://assets/branding/TACA_DA_COPA.webp")
 const POSE_TEXTURES: Array[Texture2D] = [
@@ -31,6 +34,30 @@ const MORE_OPTIONS: Array[Array] = [
 	[&"settings", "CONFIGURAÇÕES", false],
 	[&"credits", "CRÉDITOS", false],
 ]
+var flow_kind: StringName = &"quick"
+var mode_id := "pro"
+var human_side := "home"
+var home_club_id := "br-flamengo"
+var away_club_id := "br-palmeiras"
+var _copa_view: TRSCopaView
+var _clubs_view: TRSClubsView
+var _germinare_view: TRSGerminareView
+var _selection_view: TRSSelectionView
+var _settings: PanelContainer
+var _settings_body: VBoxContainer
+var _settings_page := 0
+@onready var _mobile = get_node("/root/TRSMobile")
+const MUSIC_DIR := "user://menu_music"
+const PROJECT_MUSIC_DIR := "res://assets/audio/music"
+const MUSIC_CONFIG := "user://menu_audio.cfg"
+var _music := AudioStreamPlayer.new()
+const MENU_FOCUS := preload("res://assets/audio/menu_focus.ogg")
+const MENU_CONFIRM := preload("res://assets/audio/menu_confirm.ogg")
+var _menu_effect := AudioStreamPlayer.new()
+var _last_focus_sound := -1000
+var _music_prefs := ConfigFile.new()
+var _now_playing := Label.new()
+var _last_track := ""
 const RED := Color("#e63946")
 const RED_DARK := Color("#c1121f")
 const GOLD := Color("#f3c928")
@@ -64,13 +91,386 @@ class DiagonalStripes extends Control:
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	home_action_requested.connect(_on_home_action_requested)
+	add_child(_menu_effect)
+	_menu_effect.volume_db = -14.0
+	get_tree().node_added.connect(_wire_menu_button)
 	_build_cover()
 	_build_home()
+	_selection_view = TRSSelectionView.new()
+	_selection_view.name = "ModeAndTeamSelection"
+	_selection_view.screen_changed.connect(_on_selection_screen_changed)
+	_selection_view.state_changed.connect(_sync_selection_state)
+	_selection_view.return_to_home.connect(_return_to_home)
+	_selection_view.teams_confirmed.connect(_launch_match)
+	_selection_view.germinare_teams_confirmed.connect(_launch_germinare_match)
+	add_child(_selection_view)
 	resized.connect(_layout)
 	_layout()
+	Input.joy_connection_changed.connect(_refresh_controller_help)
+	_music_prefs.load(MUSIC_CONFIG)
+	DirAccess.make_dir_recursive_absolute(MUSIC_DIR)
+	add_child(_music)
+	_music.finished.connect(_play_menu_track)
+	_now_playing.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_now_playing.add_theme_font_size_override("font_size", 13)
+	_now_playing.add_theme_color_override("font_shadow_color", Color.BLACK)
+	_now_playing.add_theme_constant_override("shadow_offset_x", 2)
+	_now_playing.add_theme_constant_override("shadow_offset_y", 2)
+	add_child(_now_playing)
+	_now_playing.position = Vector2(24, 10)
+	_now_playing.custom_minimum_size.x = 230
+	_now_playing.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	if _intro_shown:
+		_finish_intro()
+	else:
+		_intro_shown = true
+		_play_intro()
+
+func _play_intro() -> void:
+	current_screen = &"intro"
+	_cover.hide()
+	var backdrop := ColorRect.new()
+	backdrop.color = Color.BLACK
+	add_child(backdrop)
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	backdrop.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var logo := _texture_rect("StudioLogo", STUDIO_LOGO, center)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2.ONE * minf(get_viewport_rect().size.y * 0.62, 440.0)
+	logo.modulate.a = 0.0
+	var credit := Label.new()
+	credit.name = "OpeningCredit"
+	credit.text = "Criado por Julio Cafa"
+	credit.add_theme_font_size_override("font_size", 34)
+	credit.modulate.a = 0.0
+	center.add_child(credit)
+	var intro := create_tween()
+	intro.tween_property(logo, "modulate:a", 1.0, 0.4)
+	intro.tween_interval(0.65)
+	intro.tween_property(logo, "modulate:a", 0.0, 0.4)
+	intro.tween_callback(logo.hide)
+	intro.tween_property(credit, "modulate:a", 1.0, 0.4)
+	intro.tween_interval(0.65)
+	intro.tween_property(credit, "modulate:a", 0.0, 0.4)
+	intro.tween_callback(backdrop.queue_free)
+	intro.tween_callback(_finish_intro)
+
+func _finish_intro() -> void:
+	current_screen = &"cover"
+	_cover.show()
 	_cover_play.grab_focus()
+	_play_menu_track()
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		if current_screen == &"settings":
+			_return_to_home()
+			get_viewport().set_input_as_handled()
+		elif current_screen in [&"sides", &"select", &"versus"]:
+			_selection_view.back()
+			get_viewport().set_input_as_handled()
+		elif current_screen == &"copa" and _copa_view != null:
+			_copa_view.back()
+			get_viewport().set_input_as_handled()
+		elif current_screen == &"clubs" and _clubs_view != null:
+			_clubs_view.back()
+			get_viewport().set_input_as_handled()
+
+func _on_home_action_requested(action: StringName) -> void:
+	if action == &"remote":
+		_show_settings(4)
+		return
+	if action == &"credits":
+		_show_settings(3)
+		return
+	if action in [&"settings", &"controls"]:
+		_show_settings(int(action == &"controls"))
+		return
+	if action == &"germinare":
+		if _germinare_view == null:
+			_germinare_view = TRSGerminareView.new()
+			_germinare_view.name = "GerminareSquadSelection"
+			_germinare_view.return_requested.connect(_return_to_home)
+			_germinare_view.match_requested.connect(_launch_germinare)
+			add_child(_germinare_view)
+		_home.hide()
+		_germinare_view.show()
+		current_screen = &"germinare"
+		return
+	if action == &"copa":
+		if _copa_view == null:
+			_copa_view = TRSCopaView.new()
+			_copa_view.name = "CopaTournamentScreen"
+			_copa_view.return_requested.connect(_return_to_home)
+			add_child(_copa_view)
+		_home.hide()
+		_copa_view.show()
+		current_screen = &"copa"
+		return
+	if action == &"custom":
+		if _clubs_view == null:
+			_clubs_view = TRSClubsView.new()
+			_clubs_view.name = "ClubBrowserScreen"
+			_clubs_view.return_requested.connect(_return_to_home)
+			_clubs_view.catalog_changed.connect(_on_club_catalog_changed)
+			add_child(_clubs_view)
+		_home.hide()
+		_clubs_view.show()
+		current_screen = &"clubs"
+		return
+	if action not in [&"quick", &"multi", &"watch"]:
+		return
+	_selection_view.begin_flow(action)
+	_sync_selection_state()
+
+func _wire_menu_button(node: Node) -> void:
+	if node is BaseButton and is_ancestor_of(node) and not node.pressed.is_connected(_play_menu_confirm):
+		node.focus_entered.connect(_play_menu_focus.bind(node))
+		node.mouse_entered.connect(_play_menu_focus.bind(node))
+		node.pressed.connect(_play_menu_confirm)
+
+func _play_menu_focus(button: BaseButton) -> void:
+	if button.disabled or not button.is_visible_in_tree():
+		return
+	var now := Time.get_ticks_msec()
+	if now - _last_focus_sound < 65 or (_menu_effect.playing and _menu_effect.stream == MENU_CONFIRM):
+		return
+	_last_focus_sound = now
+	_menu_effect.stream = MENU_FOCUS
+	_menu_effect.play()
+
+func _play_menu_confirm() -> void:
+	if not is_inside_tree():
+		return
+	_menu_effect.stream = MENU_CONFIRM
+	_menu_effect.play()
+
+func _play_menu_track() -> void:
+	_now_playing.hide()
+	if not _music_prefs.get_value("music", "enabled", true):
+		return
+	var candidates: Array[String] = []
+	for folder in [PROJECT_MUSIC_DIR, MUSIC_DIR]:
+		var files := ResourceLoader.list_directory(folder) if folder == PROJECT_MUSIC_DIR and OS.has_feature("exported_project") else DirAccess.get_files_at(folder)
+		for file in files:
+			if file.get_extension().to_lower() == "mp3":
+				candidates.append(folder.path_join(file))
+	if candidates.size() > 1:
+		candidates.erase(_last_track)
+	candidates.shuffle()
+	for file in candidates:
+		var stream := load(file) as AudioStreamMP3 if file.begins_with("res://") and OS.has_feature("exported_project") else AudioStreamMP3.load_from_file(file)
+		if stream == null:
+			continue
+		_last_track = file
+		_music.stream = stream
+		_music.volume_db = linear_to_db(float(_music_prefs.get_value("music", "volume", 0.65)))
+		_music.play()
+		_now_playing.text = "NOW PLAYING  ·  " + file.get_file().get_basename()
+		_now_playing.show()
+		return
+
+func _set_menu_music(enabled: bool) -> void:
+	_music_prefs.set_value("music", "enabled", enabled)
+	_music_prefs.save(MUSIC_CONFIG)
+	if enabled:
+		_play_menu_track()
+	else:
+		_music.stop()
+		_now_playing.hide()
+
+func _set_menu_volume(volume: float) -> void:
+	_music_prefs.set_value("music", "volume", volume)
+	_music_prefs.save(MUSIC_CONFIG)
+	_music.volume_db = linear_to_db(volume)
+
+func _refresh_controller_help(_device: int, _connected: bool) -> void:
+	if current_screen == &"settings" and _settings_page == 2:
+		_show_settings(2)
+
+func _show_settings(page: int) -> void:
+	_settings_page = page
+	if _settings == null:
+		_settings = PanelContainer.new()
+		_settings.add_theme_stylebox_override("panel", _flat_style(BLACK, 0, BLACK, 0))
+		add_child(_settings)
+		_settings.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var margin := MarginContainer.new()
+		for edge in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + edge, 36)
+		_settings.add_child(margin)
+		_settings_body = VBoxContainer.new()
+		_settings_body.add_theme_constant_override("separation", 14)
+		margin.add_child(_settings_body)
+	for child in _settings_body.get_children():
+		_settings_body.remove_child(child)
+		child.queue_free()
+	var heading := Label.new()
+	heading.text = ["CONFIGURAÇÕES", "CONFIGURAÇÕES  ›  CONTROLES", "CONFIGURAÇÕES  ›  CONTROLES  ›  COMEMORAÇÕES", "CRÉDITOS", "CONTROLE VIRTUAL"][page]
+	heading.add_theme_color_override("font_color", GOLD)
+	heading.add_theme_font_size_override("font_size", 26)
+	_settings_body.add_child(heading)
+	if page < 2:
+		var next := _make_more_button("CONTROLES" if page == 0 else "COMEMORAÇÕES", false, &"")
+		next.pressed.disconnect(_emit_home_action.bind(&""))
+		next.custom_minimum_size.y = 40
+		_settings_body.add_child(next)
+		next.pressed.connect(_show_settings.bind(page + 1))
+		if page == 1:
+			var shooting := Label.new()
+			shooting.text = "FINALIZAÇÃO E FINTAS\n\nXbox  /  PlayStation\nChute: B  /  ○\nColocado: RB + B  /  R1 + ○\nCobertura: LB + B  /  L1 + ○\nPotente: LB + RB + B  /  L1 + R1 + ○\nChute de efeito: LT + B  /  L2 + ○\nRasteiro: pressione chute novamente depois de carregar (exceto cobertura)\nFinta de chute: B → A  /  ○ → ✕ antes do contato\nDribles: toque no analógico direito"
+			shooting.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			_settings_body.add_child(shooting)
+		if page == 0:
+			var toggle := CheckButton.new()
+			toggle.text = "Música nos menus"
+			toggle.button_pressed = _music_prefs.get_value("music", "enabled", true)
+			toggle.toggled.connect(_set_menu_music)
+			_settings_body.add_child(toggle)
+			var volume_label := Label.new()
+			volume_label.text = "Volume da música"
+			_settings_body.add_child(volume_label)
+			var volume := HSlider.new()
+			volume.max_value = 1.0
+			volume.step = 0.05
+			volume.value = _music_prefs.get_value("music", "volume", 0.65)
+			volume.value_changed.connect(_set_menu_volume)
+			_settings_body.add_child(volume)
+	elif page == 2:
+		var labels := Label.new()
+		labels.text = "Escolha nos quatro segundos após o gol.\n\nTeclado 1\nShift + J / K / L / I: Griddy / SIUUU / Braços abertos / Joelhos\nQ + J / K: Silêncio / Soco no ar · Enter: pular\n\nTeclado 2\nNum 0 + Num 1 / 2 / 3 / 5: Griddy / SIUUU / Braços abertos / Joelhos\nNum 8 + Num 1 / 2: Silêncio / Soco no ar · Num Enter: pular"
+		for device in Input.get_connected_joypads():
+			var device_name := Input.get_joy_name(device)
+			var ps := "playstation" in device_name.to_lower() or "dualshock" in device_name.to_lower() or "dualsense" in device_name.to_lower()
+			var keys := ["R2", "R1", "✕", "○", "□", "△", "Options"] if ps else ["RT", "RB", "A", "B", "X", "Y", "Menu"]
+			labels.text += "\n\n%s\n%s + %s / %s / %s / %s: Griddy / SIUUU / Braços abertos / Joelhos\n%s + %s / %s: Silêncio / Soco no ar · %s: pular" % [device_name, keys[0], keys[2], keys[3], keys[4], keys[5], keys[1], keys[2], keys[3], keys[6]]
+		_settings_body.add_child(labels)
+	elif page == 4:
+		var connect_button := Button.new()
+		connect_button.text = "Criar sessão local"
+		_settings_body.add_child(connect_button)
+		connect_button.pressed.connect(_mobile.connect_local)
+		var instructions := Label.new()
+		instructions.text = "Inicie o servidor trs-mobile-device-management na porta 8080.\nNo celular, abra o endereço indicado e digite o PIN."
+		_settings_body.add_child(instructions)
+		var pairing := Label.new()
+		pairing.name = "PairingStatus"
+		_settings_body.add_child(pairing)
+		var requests := VBoxContainer.new()
+		requests.name = "PairingRequests"
+		_settings_body.add_child(requests)
+		_refresh_phone_panel()
+	else:
+		var credits := Label.new()
+		credits.text = "Traficas Revolutionary Soccer 26\n\nCriação, conceito e design: Julio Menezes (Julio Cafa)\nNATA Games Studio\n\nJogo original: projeto MATCHDAY\nVersão nativa: Godot\nEfeitos de interface: Kenney (CC0)"
+		_settings_body.add_child(credits)
+	var back := _make_more_button("← VOLTAR", false, &"")
+	back.pressed.disconnect(_emit_home_action.bind(&""))
+	back.custom_minimum_size.y = 40
+	_settings_body.add_child(back)
+	if page == 1 or page == 2:
+		back.pressed.connect(_show_settings.bind(page - 1))
+	else:
+		back.pressed.connect(_return_to_home)
+	_home.hide()
+	_settings.show()
+	current_screen = &"settings"
+	(_settings_body.get_child(1) as Control if page < 2 else back).grab_focus()
+
+func _on_selection_screen_changed(screen: StringName) -> void:
+	_cover.hide()
+	_home.hide()
+	_selection_view.show()
+	current_screen = screen
+	_sync_selection_state()
+
+func _sync_selection_state() -> void:
+	if _selection_view == null:
+		return
+	flow_kind = _selection_view.flow_kind
+	mode_id = _selection_view.mode_id
+	human_side = _selection_view.human_side
+	home_club_id = _selection_view.home_club_id
+	away_club_id = _selection_view.away_club_id
+
+func _on_club_catalog_changed() -> void:
+	if _selection_view != null:
+		_selection_view.refresh_catalog()
+	if _germinare_view != null:
+		_germinare_view.refresh_catalog()
+	if _copa_view != null:
+		_copa_view.refresh_catalog()
+
+func _return_to_home() -> void:
+	if _settings != null:
+		_settings.hide()
+	_selection_view.hide()
+	if current_screen == &"sides" and _selection_view.flow_kind == &"germinare" and _germinare_view != null:
+		_germinare_view.show()
+		current_screen = &"germinare"
+		return
+	if _germinare_view != null:
+		_germinare_view.hide()
+	if _copa_view != null:
+		_copa_view.hide()
+	if _clubs_view != null:
+		_clubs_view.hide()
+	_home.show()
+	current_screen = &"home"
+	if not _home_buttons.is_empty():
+		_home_buttons[0].grab_focus()
+
+
+func _launch_match(home_id: String, away_id: String, mode: String, human_assignments: Array[Dictionary], minutes: float, difficulty: String) -> void:
+	var match_view := MATCH_SCENE.instantiate() as TRSMatchView
+	match_view.configure_launch(home_id, away_id, mode, human_assignments, minutes, difficulty)
+	var error := get_tree().change_scene_to_node(match_view)
+	if error != OK:
+		match_view.free()
+		push_error("Unable to open the TRS match scene: %s" % error_string(error))
+
+func _launch_germinare(home: Dictionary, away: Dictionary, settings: Dictionary) -> void:
+	_germinare_view.hide()
+	_selection_view.begin_germinare_flow(home, away, settings)
+	_sync_selection_state()
+
+
+func _launch_germinare_match(home: Dictionary, away: Dictionary, human_assignments: Array[Dictionary], settings: Dictionary) -> void:
+	var match_view := MATCH_SCENE.instantiate() as TRSMatchView
+	match_view.configure_germinare_launch(home, away, settings, human_assignments)
+	var error := get_tree().change_scene_to_node(match_view)
+	if error != OK:
+		match_view.free()
+		push_error("Unable to open the Germinare match scene: %s" % error_string(error))
+
+
+func _refresh_phone_panel() -> void:
+	var pairing := _settings_body.get_node("PairingStatus") as Label
+	var session: Dictionary = _mobile.session
+	var urls: Array = session.get("urls", [])
+	pairing.text = "%s\n%s" % [_mobile.status, "" if session.is_empty() else "PIN: %s   ·   %s" % [session.pin, urls[0] if not urls.is_empty() else "Abra /controller/ no endereço do servidor"]]
+	var requests := _settings_body.get_node("PairingRequests") as VBoxContainer
+	var snapshot := str(_mobile.controllers)
+	if requests.get_meta("snapshot", "") == snapshot:
+		return
+	requests.set_meta("snapshot", snapshot)
+	for child in requests.get_children():
+		requests.remove_child(child)
+		child.queue_free()
+	for id in _mobile.controllers:
+		var phone: Dictionary = _mobile.controllers[id]
+		var button := Button.new()
+		button.text = "%s — %s" % [phone.name, "Autorizar" if phone.state == "pending" else "Desconectar"]
+		requests.add_child(button)
+		button.pressed.connect(_mobile.send.bind({"t": "approve" if phone.state == "pending" else "kick", "cid": id}))
 
 func _process(delta: float) -> void:
+	if current_screen == &"settings" and _settings_page == 4:
+		_refresh_phone_panel()
 	if current_screen != &"home":
 		return
 	_pose_elapsed += delta
@@ -265,7 +665,7 @@ func _layout() -> void:
 	if _cover == null or _home == null:
 		return
 	var viewport_size := get_viewport_rect().size
-	var scale := minf(1.0, viewport_size.x / 720.0)
+	var scale := minf(1.0, minf(viewport_size.x / 720.0, viewport_size.y / 640.0))
 	_cover_play.position = Vector2(viewport_size.x * (0.20 if viewport_size.x > 720.0 else 0.08), viewport_size.y * 0.58)
 	_cover_play.size = Vector2(300.0 * scale, 76.0 * scale)
 	var prompt := _cover.get_meta("prompt") as Label
@@ -283,10 +683,10 @@ func _layout() -> void:
 	version.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var menu_width := minf(viewport_size.x * 0.36, 420.0 * scale)
 	var left := maxf(16.0 * scale, minf(viewport_size.x * 0.04, 72.0 * scale))
-	var nav_top := clampf(viewport_size.y * 0.31, 144.0 * scale, 272.0 * scale)
+	var nav_top := maxf(100.0 * scale, minf(viewport_size.y * 0.24, viewport_size.y - 530.0 * scale))
 	var logo := _home.get_node("GameLogo") as TextureRect
 	logo.position = Vector2(left, 22.0 * scale)
-	logo.size = Vector2(minf(viewport_size.x * 0.34, 360.0 * scale), 220.0 * scale)
+	logo.size = Vector2(minf(viewport_size.x * 0.36, 420.0 * scale), nav_top - 30.0 * scale)
 	var background_pose_width := minf(viewport_size.x * 0.57, 860.0 * scale)
 	for pose: TextureRect in _pose_nodes:
 		pose.position = Vector2(viewport_size.x - background_pose_width - viewport_size.x * 0.03, viewport_size.y * 0.03)
@@ -313,12 +713,11 @@ func _layout() -> void:
 	var more := _home.get_node("HomeMoreNavigation") as Control
 	more.position = Vector2(left, nav_top + 6.0 * 64.0 * scale + 5.0 * scale)
 	more.size = Vector2(menu_width, 102.0 * scale)
-	var more_widths: Array[float] = [165, 170, 192, 124, 165, 90]
-	var more_positions: Array[Vector2] = [Vector2(0, 0), Vector2(171, 0), Vector2(0, 34), Vector2(198, 34), Vector2(0, 68), Vector2(171, 68)]
+	var column_width := (menu_width - 8.0 * scale) * 0.5
 	for index: int in more.get_child_count():
 		var button := more.get_child(index) as Button
-		button.position = more_positions[index] * scale
-		button.size = Vector2(more_widths[index] * scale, 30.0 * scale)
+		button.position = Vector2((index % 2) * (column_width + 8.0 * scale), floorf(index / 2.0) * 34.0 * scale)
+		button.size = Vector2(column_width, 30.0 * scale)
 	var hint := _home.get_node("HomeHint") as Label
 	hint.position = Vector2(left, viewport_size.y - 28.0 * scale)
 	hint.size = Vector2(menu_width + 100.0 * scale, 18.0 * scale)

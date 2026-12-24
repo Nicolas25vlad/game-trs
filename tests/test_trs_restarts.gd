@@ -55,7 +55,10 @@ func _initialize() -> void:
 	throw_execution.begin_restart(active_throw)
 	active_throw["ready"] = true
 	_check(throw_execution.take_restart({"dirx": 1.0, "dirz": 0.0}), "ready throw-in executes")
-	_check(is_equal_approx(throw_execution.ball["vx"], -12.353673130289215) and throw_execution.ball["y"] == 2.0, "throw-in uses source release position and trajectory")
+	_check(throw_execution.ball.frozen and active_throw.taker.act.clip == "throw_in", "lateral starts with a visible wind-up and a stationary ball")
+	throw_execution.time = active_throw.throwRelease
+	throw_execution.phase_step()
+	_check(not throw_execution.ball.frozen and absf(throw_execution.ball.vx) > 1.0 and throw_execution.ball.y == 2.0, "the lateral releases at hand height when the wind-up ends")
 
 	var free_kick_match: Variant = match_script.new(_club(clubs, "br-flamengo"), _club(clubs, "br-corinthians"), {"minutes": 10, "seed": 4242})
 	var free_kick := {"type": "freekick", "team": 0, "x": 35.0, "z": 5.0, "direct": true}

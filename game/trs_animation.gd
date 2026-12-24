@@ -43,6 +43,8 @@ const ACTION_FADE := {
 	"gk_dive": [0.06, 0.35], "gk_low": [0.06, 0.35], "slide": [0.08, 0.3],
 	"block_slide": [0.08, 0.3], "knee_slide": [0.12, 0.35], "bicycle": [0.08, 0.3],
 	"gk_down": [0.2, 0.4],
+	"griddy": [0.22, 0.35], "shush": [0.33, 0.38], "siuuu": [0.18, 0.4],
+	"arms_wide": [0.32, 0.45], "punch_air": [0.16, 0.32],
 }
 
 const MIRROR_ACTIONS := {
@@ -80,47 +82,24 @@ func seed_for(identifier: String) -> float:
 		hash_value = ((hash_value ^ int(code)) * 16777619) & 0xffffffff
 	return float(hash_value % 1000) / 97.0
 
-func locomotion(pose: Array[float], speed: float, distance: float, time: float, seed: float, turn: float) -> void:
+# Phase advances by each displacement, not lifetime distance divided by a changing stride.
+func locomotion(pose: Array[float], speed: float, phase: float, time: float, seed: float, turn: float) -> void:
 	if pose.size() != JOINT_COUNT:
 		pose.resize(JOINT_COUNT)
 	pose.fill(0.0)
-	var walk_weight := clampf(speed / 1.2, 0.0, 1.0)
-	var run_weight := clampf((speed - 2.3) / 2.2, 0.0, 1.0)
-	var sprint_weight := clampf((speed - 6.0) / 1.6, 0.0, 1.0)
-	var stride := 1.35 if speed < 2.3 else 2.15 + sprint_weight * 0.35
-	var phase := distance / stride * TAU + seed
-	var phase_sin := sin(phase)
-	var phase_cos := cos(phase)
-	var hip_amplitude := lerpf(0.34, 0.78, run_weight) + sprint_weight * 0.2
-	var knee_amplitude := lerpf(0.55, 1.35, run_weight) + sprint_weight * 0.25
-	var arm_amplitude := lerpf(0.25, 0.75, run_weight) + sprint_weight * 0.25
-	var elbow_bend := lerpf(0.3, 1.35, run_weight)
-	pose[LHF] = phase_sin * hip_amplitude * walk_weight
-	pose[RHF] = -phase_sin * hip_amplitude * walk_weight
-	pose[LK] = (0.08 + knee_amplitude * pow(maxf(0.0, sin(phase + 1.25)), 1.2)) * walk_weight + 0.06
-	pose[RK] = (0.08 + knee_amplitude * pow(maxf(0.0, sin(phase + PI + 1.25)), 1.2)) * walk_weight + 0.06
-	pose[LA] = -0.15 * phase_sin * walk_weight
-	pose[RA] = 0.15 * phase_sin * walk_weight
-	pose[LSF] = -phase_sin * arm_amplitude * walk_weight
-	pose[RSF] = phase_sin * arm_amplitude * walk_weight
-	pose[LE] = 0.25 + elbow_bend * walk_weight
-	pose[RE] = 0.25 + elbow_bend * walk_weight
-	pose[LSA] = 0.1
-	pose[RSA] = 0.1
-	pose[RP] = (0.03 + 0.1 * run_weight + 0.12 * sprint_weight) * walk_weight
-	pose[RY] = -absf(phase_cos) * 0.05 * run_weight * walk_weight - 0.015 * walk_weight
-	pose[ST] = -phase_sin * 0.12 * run_weight
-	pose[HP] = -0.05 * run_weight
-	var idle_weight := 1.0 - walk_weight
-	if idle_weight > 0.0:
-		pose[SB] += sin(time * 1.7 + seed) * 0.025 * idle_weight
-		pose[LSA] += 0.06 * idle_weight
-		pose[RSA] += 0.06 * idle_weight
-		pose[HY] += sin(time * 0.4 + seed * 3.0) * 0.18 * idle_weight
-		pose[RR] += sin(time * 0.6 + seed) * 0.015 * idle_weight
-		pose[LE] += 0.12 * idle_weight
-		pose[RE] += 0.12 * idle_weight
-	pose[RR] += clampf(turn * speed * 0.035, -0.32, 0.32)
+	var moving := smoothstep(0.0, 1.2, speed)
+	var running := smoothstep(1.7, 6.5, speed)
+	var idle := 1.0 - moving
+	pose[RY] = -0.02 - moving * (0.041 + 0.02 * running + 0.023 * cos(phase * TAU * 2.0))
+	pose[RS] = moving * 0.018 * cos(phase * TAU)
+	pose[SB] = 0.025 * sin(time * 1.7 + seed) * idle
+	pose[SS] = clampf(turn * speed * 0.022, -0.2, 0.2)
+	pose[HP] = -0.09 * running
+	pose[HY] = sin(time * 0.4 + seed * 3.0) * 0.16 * idle
+	pose[LE] = 0.28
+	pose[RE] = 0.28
+	pose[LSA] = 0.115
+	pose[RSA] = 0.115
 
 func apply_action(pose: Array[float], action: Variant, time: float) -> void:
 	if typeof(action) != TYPE_DICTIONARY or pose.size() != JOINT_COUNT:
@@ -136,12 +115,16 @@ func apply_action(pose: Array[float], action: Variant, time: float) -> void:
 		return
 	var fade: Array = ACTION_FADE.get(clip, [0.12, 0.16])
 	var weight: float = minf(1.0, minf(elapsed / float(fade[0]), (duration - elapsed) / float(fade[1])))
-	if weight <= 0.0:
-		return
 	var params_value: Variant = action.get("p", {})
 	var params: Dictionary = params_value if params_value is Dictionary else {}
-	for index in JOINT_COUNT:
-		_scratch_pose[index] = pose[index]
+	if elapsed < float(fade[0]) and params.has("previous"):
+		apply_action(pose, params.previous, time)
+		_scratch_pose.fill(0.0)
+	else:
+		if weight <= 0.0:
+			return
+		for index in JOINT_COUNT:
+			_scratch_pose[index] = pose[index]
 	_apply_source_clip(_scratch_pose, clip, elapsed, duration, params)
 	if params.get("foot", "") == "L" and (MIRROR_ACTIONS.has(clip) or clip.begins_with("skill_")):
 		_mirror_left_foot(_scratch_pose)
@@ -156,6 +139,7 @@ func _supports_action(clip: String) -> bool:
 		"gk_ready", "gk_dive", "gk_low", "gk_high", "gk_tip", "gk_catch", "gk_foot", "gk_claim", "gk_down", "gk_slap", "gk_throw", "gk_rush",
 		"whistle", "show_card", "point_spot", "advantage", "signal_ifk", "flag_up", "flag_corner", "flag_point", "arm_signal",
 		"arms_up", "run_celebrate", "run_airplane", "knee_slide", "corner_pose", "arms_wide", "punch_air", "jump_joy", "hug",
+		"griddy", "shush", "siuuu",
 		"dance", "crowd_wave", "point_sky", "heart", "badge", "arms_crossed", "scream", "pose", "robot", "hands_head", "hands_hips",
 		"kneel", "protest", "point", "frustration", "wall", "jostle", "throw_in", "call",
 		"skill_short", "skill_direction", "skill_speed", "skill_cutIn", "skill_bodyFeint", "skill_drag", "skill_sharpCut",
@@ -443,6 +427,58 @@ func _apply_source_clip(pose: Array[float], clip: String, t: float, duration: fl
 			pose[RE] = 0.05
 			pose[RR] = sin(t * 2.2) * 0.35
 			pose[HP] = -0.2
+		"griddy":
+			var beat := t * TAU / 0.8
+			var step := sin(beat)
+			var scoop := smoothstep(-0.55, 0.95, -cos(beat * 2.0 - 0.75))
+			_brace(pose, 0.28 + 0.32 * (1.0 - absf(step)), 0.09)
+			pose[RS] = -step * 0.09
+			pose[SB] = 0.19 + 0.07 * cos(beat * 2.0)
+			pose[ST] = -0.18 * step
+			pose[HP] = 0.19 - 0.22 * scoop
+			for side in 2:
+				var lift := maxf(0.0, step if side == 0 else -step)
+				var hip := LHF + side * 4
+				var arm := LSF + side * 3
+				pose[hip] += 0.73 * lift
+				pose[hip+2] += 0.49 * lift
+				pose[hip+3] += 0.24 * lift
+				pose[arm] = -0.48 + 1.75 * scoop + 0.16 * lift
+				pose[arm+1] = 0.34 + 0.33 * scoop
+				pose[arm+2] = 0.36 + 1.82 * scoop
+		"shush":
+			_brace(pose, 0.27, 0.16)
+			pose[RS] = 0.055 * sin(t * 2.1)
+			pose[SB] = 0.13 + 0.045 * sin(t * 2.8)
+			pose[ST] = 0.12 * sin(t * 2.1)
+			pose[HP] = -0.03
+			pose[HY] = 0.0
+			# With the forearm folded above the shoulder, positive abduction brings fingertips inward.
+			pose[RSF] = 1.23
+			pose[RSA] = 0.91
+			pose[RE] = 2.27
+			pose[LSA] = 0.65 + 0.38 * smoothstep(0.4, 1.15, t)
+			pose[LSF] = -0.2
+			pose[LE] = 0.35
+		"siuuu":
+			var wind := smoothstep(0.0, 0.21, t) * (1.0 - smoothstep(0.21, 0.35, t))
+			var flight := clampf((t - 0.29) / 0.54, 0.0, 1.0)
+			var jump := 4.0 * flight * (1.0 - flight)
+			var open := smoothstep(0.49, 0.91, t)
+			var impact := smoothstep(0.72, 0.91, t) * (1.0 - smoothstep(0.91, 1.24, t))
+			_brace(pose, 0.32 + wind * 0.8 + impact * 0.81 + jump * 0.42, 0.1 + open * 0.34)
+			pose[RY] += 0.41 * jump
+			pose[RW] = -0.54 * wind + jump * 0.65
+			pose[ST] = 0.32 * jump - 0.09 * wind
+			pose[SB] = 0.34 * (wind + impact) - 0.11 * open
+			pose[HP] = -0.16 * open
+			pose[MO] = open
+			pose[LSF] = 2.95 * (smoothstep(0.13, 0.46, t) - open) - 0.45 * (wind + open)
+			pose[RSF] = pose[LSF]
+			pose[LSA] = 0.24 + 0.48 * open + 0.11 * sin(t * 5.5)
+			pose[RSA] = pose[LSA]
+			pose[LE] = 0.21 + 0.5 * wind + 0.32 * impact
+			pose[RE] = pose[LE]
 		"knee_slide":
 			_apply_knee_slide(pose, t, duration)
 		"hug":
@@ -465,21 +501,38 @@ func _apply_source_clip(pose: Array[float], clip: String, t: float, duration: fl
 			pose[HP] = -0.3
 			pose[RY] = absf(sin(t * 4.0)) * 0.08
 		"arms_wide":
-			pose[LSA] = 1.5
-			pose[RSA] = 1.5
+			var sway := sin(t * 2.25)
+			var lift := smoothstep(0.65, 1.5, t) * (0.25 + 0.16 * sin(t * 3.2))
+			_brace(pose, 0.31 + 0.08 * sway, 0.22)
+			pose[RS] = 0.055 * sway
+			pose[ST] = 0.27 * sway
+			pose[SS] = -0.08 * sway
+			pose[HY] = -0.2 * sway
+			pose[LSA] = 1.5 + lift
+			pose[RSA] = 1.5 + lift
 			pose[LSF] = 0.25
 			pose[RSF] = 0.25
 			pose[LE] = 0.05
 			pose[RE] = 0.05
-			pose[HP] = -0.45
+			pose[HP] = -0.45 + lift
 			pose[RP] = -0.1
 		"punch_air":
-			var punch: float = maxf(0.0, sin(t * 6.0))
-			pose[RSF] = 2.5 + punch * 0.5
-			pose[RE] = 0.6 - punch * 0.55
+			var wave := sin(t * 6.0)
+			var punch := maxf(0.0, wave)
+			var pull := maxf(0.0, -wave)
+			_brace(pose, 0.26 + 0.46 * pull, 0.11)
+			pose[RHF] += 0.63 * punch
+			pose[RK] += 0.72 * punch
+			pose[RS] = 0.075 * punch
+			pose[ST] = 0.25 * wave
+			pose[SS] = -0.12 * punch
+			pose[RSF] = 2.5 + punch * 0.5 - pull * 1.95
+			pose[RSA] = 0.25 - punch * 0.15
+			pose[RE] = 0.6 - punch * 0.55 + pull * 1.05
+			pose[LSF] = 0.18 - 0.45 * punch
 			pose[LSA] = 0.4
 			pose[LE] = 1.4
-			pose[RY] = punch * 0.12
+			pose[RY] = punch * 0.12 + pull * pose[RY]
 			pose[HP] = -0.3
 		"jump_joy":
 			var jump: float = maxf(0.0, sin(t * 6.5))
@@ -638,9 +691,9 @@ func _apply_source_clip(pose: Array[float], clip: String, t: float, duration: fl
 			pose[RE] = 0.9
 			pose[RR] = sin(t * 3.0) * 0.08
 		"throw_in":
-			pose[LSF] = _curve(t, [[0, 0], [0.3, 2.9], [0.7, 3.1], [0.85, 2.2], [duration, 0.2]])
+			pose[LSF] = _curve(t, [[0, 0.4], [0.24, 2.8], [0.36, 2.3], [0.49, 1.15], [duration, 0.2]])
 			pose[RSF] = pose[LSF]
-			pose[LE] = _curve(t, [[0, 0.3], [0.3, 1.9], [0.75, 1.9], [0.9, 0.3]])
+			pose[LE] = _curve(t, [[0, 0.4], [0.24, 1.5], [0.36, 0.18], [duration, 0.3]])
 			pose[RE] = pose[LE]
 			pose[RP] = _curve(t, [[0, 0], [0.6, -0.3], [0.85, 0.25], [duration, 0]])
 			pose[HP] = _curve(t, [[0, 0], [0.6, -0.25], [0.9, 0.1]])
@@ -694,13 +747,13 @@ func _apply_source_clip(pose: Array[float], clip: String, t: float, duration: fl
 			pose[LSA] = _curve(t, [[0, 0.2], [0.25, 1], [0.7, 0.3]])
 			pose[ST] = _curve(t, [[0, 0], [0.25, -0.3], [0.5, 0.1], [0.8, 0]])
 		"skill_stepover":
-			var step_cycle: float = t * TAU / 0.6
-			pose[RHA] = sin(step_cycle) * 0.45 * (1.0 if t < 0.6 else 0.0)
-			pose[LHA] = -sin(step_cycle + PI) * 0.45 * (1.0 if t >= 0.6 and t < 1.15 else 0.0)
-			pose[RK] = 0.5
-			pose[LK] = 0.5
-			pose[RR] = sin(step_cycle) * 0.22
-			pose[RY] = -0.1
+			var sweep := sin(clampf(t / 0.52, 0.0, 1.0) * PI)
+			pose[RHF] += 0.72 * sweep
+			pose[RHA] += lerpf(-0.26, 0.48, smoothstep(0.12, 0.37, t)) * sweep
+			pose[RK] += 0.67 * sweep
+			pose[RA] += 0.26 * sweep
+			pose[RR] -= 0.16 * sweep
+			pose[LSA] += 0.24 * sweep
 		"skill_flick":
 			pose[RHF] = _curve(t, [[0, 0], [0.2, 0.2], [0.32, 1], [0.6, 0.2]])
 			pose[RA] = _curve(t, [[0, 0], [0.3, -0.6], [0.6, 0]])
@@ -943,19 +996,42 @@ func _apply_goalkeeper_tip(pose: Array[float], t: float, duration: float, params
 	pose[RY] = _curve(t, [[0, -0.1], [0.15, -0.2], [0.45, 0.55], [1, -0.6], [duration - 0.5, -0.7], [duration, 0]])
 	pose[LSA if side > 0.0 else RSA] = _curve(t, [[0, 0.4], [0.35, 2.6], [1, 2]])
 
-func _apply_knee_slide(pose: Array[float], t: float, duration: float) -> void:
-	pose[RY] = _curve(t, [[0, 0], [0.35, -0.52], [duration - 0.4, -0.52], [duration, 0]])
-	pose[RP] = _curve(t, [[0, 0], [0.35, -0.45], [duration - 0.4, -0.4], [duration, 0]])
-	pose[LK] = _curve(t, [[0, 0.3], [0.35, 1.75]])
-	pose[RK] = pose[LK]
-	pose[LHF] = _curve(t, [[0, 0], [0.35, -0.15]])
+func _brace(pose: Array[float], bend: float, spread: float) -> void:
+	pose[RY] = 0.853 * (cos(bend * 0.5) * cos(spread) - 1.0)
+	pose[LHF] = bend * 0.5
 	pose[RHF] = pose[LHF]
-	pose[LSA] = _curve(t, [[0, 0.3], [0.35, 1.6], [duration, 1.5]])
+	pose[LK] = bend
+	pose[RK] = bend
+	pose[LHA] = spread
+	pose[RHA] = spread
+	pose[LA] = bend * 0.5
+	pose[RA] = pose[LA]
+
+func _apply_knee_slide(pose: Array[float], t: float, duration: float) -> void:
+	# Travel is physical, not a root translation that snaps back on release.
+	var drop := smoothstep(0.0, 0.35, t) * smoothstep(0.35, 1.05, duration - t)
+	var arch := smoothstep(0.12, 0.62, t) * (1.0 - smoothstep(0.85, 1.75, t))
+	var pump := smoothstep(1.0, 1.6, t) * (0.5 + 0.5 * sin(t * 4.8))
+	# Follow the shortening shin projection; roll over the boot tips on entry and exit.
+	pose[RY] = 0.408 * (cos(1.66 * drop) - 1.0) + 0.1 * sin(PI * drop)
+	pose[SB] = 0.2 * (1.0 - drop) - 0.33 * arch
+	pose[ST] = 0.12 * sin(2.6 * t)
+	pose[LK] = 1.83 * drop
+	pose[RK] = pose[LK]
+	pose[LHF] = 0.17 * drop
+	pose[RHF] = pose[LHF]
+	pose[LHA] = 0.16 * drop
+	pose[RHA] = pose[LHA]
+	pose[LA] = -0.95 * drop
+	pose[RA] = pose[LA]
+	pose[LSA] = 0.45 + 1.08 * drop - 0.63 * pump
 	pose[RSA] = pose[LSA]
-	pose[LSF] = _curve(t, [[0, 0], [0.5, 0.6]])
+	pose[LSF] = 0.14 - 0.43 * arch
 	pose[RSF] = pose[LSF]
-	pose[HP] = -0.5
-	pose[RF] = _curve(t, [[0, 0], [0.35, 0.5], [1, 1]])
+	pose[LE] = 0.17 + 1.12 * pump
+	pose[RE] = pose[LE]
+	pose[HP] = -0.18 * drop
+	pose[MO] = drop
 
 func _curve(time: float, points: Array) -> float:
 	if time <= float(points[0][0]):

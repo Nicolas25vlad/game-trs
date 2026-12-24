@@ -1,0 +1,3 @@
+units("m")
+def jersey_ring(r,d,y) = [(r*cos(i*pi/12),y+d*sin(i*pi/12)) for i in range(24)]
+trs_jersey = loft([(0.935,jersey_ring(0.187,0.127,0.007)),(0.992,jersey_ring(0.191,0.134,0.005)),(1.04,jersey_ring(0.173,0.118,0.0)),(1.11,jersey_ring(0.167,0.118,0.0)),(1.24,jersey_ring(0.179,0.119,0.001)),(1.355,jersey_ring(0.212,0.132,-0.006)),(1.425,jersey_ring(0.225,0.12,-0.003)),(1.47,jersey_ring(0.218,0.10,0.005)),(1.495,jersey_ring(0.188,0.09,0.006)),(1.53,jersey_ring(0.084,0.076,0.004))],segs=24) | smooth(angle=50)

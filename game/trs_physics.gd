@@ -17,6 +17,8 @@ const SUB_STEP: float = 0.08
 const SUB_MAX: int = 12
 const POST_RESTITUTION: float = 0.6
 const BODY_RADIUS: float = 0.3
+const FOOT_REACH: float = 1.0
+const TARGET_TOLERANCE := 0.35
 
 var _body_players: Array[Dictionary] = []
 
@@ -256,106 +258,78 @@ func _turn_ball(angle: float, ball: Dictionary) -> void:
 	var vx: float = float(ball["vx"])
 	ball["vx"] = vx * cosine - float(ball["vz"]) * sine
 	ball["vz"] = vx * sine + float(ball["vz"]) * cosine
+
+func _grip(attributes: Dictionary) -> float:
+	return 25.0 + 10.0 * attributes.get("agility", 0.5)
+
+func _braking_grip(attributes: Dictionary) -> float:
+	return _grip(attributes) + 9.0
+
 func move_player(player: Dictionary, ball: Dictionary, pitch: Dictionary, now: float, step: float = 1.0 / 60.0, owns_ball: bool = false) -> void:
 	var ai: Dictionary = player["ai"]
-	var attributes: Dictionary = player["a"]
-	var speeds: Dictionary = player_speeds(attributes, float(player["stamina"]))
-	var dx: float = float(ai["tx"]) - float(player["x"])
-	var dz: float = float(ai["tz"]) - float(player["z"])
-	var vx: float = 0.0
-	var vz: float = 0.0
-	var requested_speed: float = 0.0
-	var requested_direction: float = 0.0
-	var has_requested_direction: bool = false
-	if float(player["down"]) > now or float(player["lock"]) > now:
-		var braking: float = 1.6 if player.get("act") != null and player["act"].get("clip") == "slide" else 6.0
-		vx = float(player["vx"]) * maxf(0.0, 1.0 - step * braking)
-		vz = float(player["vz"]) * maxf(0.0, 1.0 - step * braking)
-		player["vx"] = vx
-		player["vz"] = vz
-	else:
-		var stored_want: Variant = ai.get("want")
-		var want_x: float
-		var want_z: float
-		if stored_want == null:
-			var distance: float = sqrt(dx * dx + dz * dz)
-			var urgency: String = str(ai.get("speed", "jog"))
-			var top_speed: float = float(speeds["jog"])
-			if urgency == "sprint":
-				top_speed = float(speeds["sprint"])
-			elif urgency == "run":
-				top_speed = float(speeds["run"])
-			elif urgency == "walk":
-				top_speed = float(speeds["walk"])
-			var target_speed: float = 0.0 if distance < 0.35 else minf(top_speed, distance * 2.2)
-			want_x = dx / distance * target_speed if distance > 0.0 else 0.0
-			want_z = dz / distance * target_speed if distance > 0.0 else 0.0
-		else:
-			want_x = float(stored_want["vx"])
-			want_z = float(stored_want["vz"])
-		var want_speed: float = sqrt(want_x * want_x + want_z * want_z)
-		var carry_factor: float = 0.86 + 0.08 * float(attributes["dribbling"]) if owns_ball else 1.0
-		var cap: float = float(speeds["sprint"]) * carry_factor
-		if want_speed > cap:
-			want_x *= cap / want_speed
-			want_z *= cap / want_speed
-			want_speed = cap
-		requested_speed = want_speed
-		if want_speed > 0.5:
-			requested_direction = atan2(want_z, want_x)
-			has_requested_direction = true
-			var offset: float = absf(_angle_diff(requested_direction, float(player["f"])))
-			var direction_cap: float = float(speeds["sprint"]) * (1.0 - (1.0 - 0.58) * _smooth((offset - 0.5) / (PI - 0.5)))
-			if want_speed > direction_cap:
-				want_x *= direction_cap / want_speed
-				want_z *= direction_cap / want_speed
-				want_speed = direction_cap
-		var difference_x: float = want_x - float(player["vx"])
-		var difference_z: float = want_z - float(player["vz"])
-		var difference_length: float = sqrt(difference_x * difference_x + difference_z * difference_z)
-		var is_braking: bool = want_speed < float(player["sp"]) - 0.3
-		var max_acceleration: float = float(speeds["acc"]) * (1.6 if is_braking else 1.0) * step
-		if difference_length > max_acceleration:
-			vx = float(player["vx"]) + difference_x / difference_length * max_acceleration
-			vz = float(player["vz"]) + difference_z / difference_length * max_acceleration
-		else:
-			vx = want_x
-			vz = want_z
-		player["vx"] = vx
-		player["vz"] = vz
-	player["x"] = clampf(float(player["x"]) + float(player["vx"]) * step, -float(pitch["L"]) - 4.0, float(pitch["L"]) + 4.0)
-	player["z"] = clampf(float(player["z"]) + float(player["vz"]) * step, -float(pitch["W"]) - 3.0, float(pitch["W"]) + 3.0)
-	player["sp"] = sqrt(pow(float(player["vx"]), 2.0) + pow(float(player["vz"]), 2.0))
-	player["dist"] = float(player["dist"]) + float(player["sp"]) * step
-	var face_value: Variant = ai.get("face")
-	var face_velocity: bool = has_requested_direction and requested_speed > float(speeds["run"]) * 0.8 and absf(_angle_diff(float(face_value) if face_value != null else 0.0, requested_direction)) > 1.9
-	var has_facing_target: bool = face_value != null and not face_velocity
-	var target_facing: float
-	if has_facing_target:
-		target_facing = float(face_value)
-	elif float(player["sp"]) > 0.6:
-		target_facing = atan2(float(player["vz"]), float(player["vx"]))
-	else:
-		target_facing = atan2(float(ball["z"]) - float(player["z"]), float(ball["x"]) - float(player["x"]))
-	var turn_rate: float = float(speeds["turn"]) * (0.55 if float(player["sp"]) > 6.5 else 1.0) * (0.8 if owns_ball else 1.0) * step
-	var angle_difference: float = _angle_diff(target_facing, float(player["f"]))
-	var turn_step: float = clampf(angle_difference, -turn_rate, turn_rate)
-	player["f"] = _wrap_angle(float(player["f"]) + turn_step)
-	player["turn"] = turn_step / step
+	var speeds := player_speeds(player["a"], player["stamina"])
+	var initial := Vector2(player.vx, player.vz)
+	var velocity := initial
+	var pace := clampf(initial.length() / speeds.sprint, 0.0, 1.0)
+	var desired := Vector2.ZERO
 	var action: Variant = player.get("act")
-	if action != null and now > float(action["t1"]):
-		player["act"] = null
+	if action != null and now > action.t1:
+		player.act = null
+		action = null
+	var locked: bool = player.down > now or player.lock > now
+	if locked:
+		var braking := 1.6 if action != null and action.clip in ["slide", "gk_dive"] else 6.0
+		velocity *= maxf(0.0, 1.0 - step * braking)
+	else:
+		if ai.want != null:
+			desired = Vector2(ai.want.vx, ai.want.vz)
+		else:
+			var offset := Vector2(ai.tx - player.x, ai.tz - player.z)
+			if offset.length_squared() > TARGET_TOLERANCE * TARGET_TOLERANCE:
+				desired = (offset * 2.2).limit_length(speeds[ai.get("speed", "jog")])
+		if action != null and action.p.has("drive") and now - action.t0 < 0.2:
+			desired = action.p.drive
+		desired = desired.limit_length(speeds.sprint)
+		if owns_ball:
+			var control: float = 0.86 + 0.08 * player.a.dribbling
+			desired *= control
+			player.carryTop = speeds.sprint * control
+		# Plant across the old line of travel while driving into the new one.
+		var grip := _grip(player.a)
+		var target_speed := desired.length()
+		var direction := desired / target_speed if target_speed > 0.0 else Vector2.ZERO
+		var forward := velocity.dot(direction)
+		if target_speed == 0.0:
+			velocity = velocity.move_toward(Vector2.ZERO, _braking_grip(player.a) * step)
+		elif forward < 0.0 or forward >= target_speed:
+			velocity = velocity.move_toward(desired, grip * step)
+		else:
+			var drive: float = speeds.acc * lerpf(2.7, 0.65, forward / speeds.sprint)
+			var sideways := velocity - direction * forward
+			velocity = sideways.move_toward(Vector2.ZERO, grip * step) + direction * move_toward(forward, target_speed, drive * step)
+	player.intent = desired
+	player.acceleration = (velocity - initial) / step
+	player.vx = velocity.x
+	player.vz = velocity.y
+	player.x = clampf(player.x + velocity.x * step, -pitch.L - 4.0, pitch.L + 4.0)
+	player.z = clampf(player.z + velocity.y * step, -pitch.W - 3.0, pitch.W + 3.0)
+	player.sp = velocity.length()
+	player.dist += player.sp * step
+	var facing: float = player.f
+	if not locked:
+		if ai.get("face") != null and (desired.length() < speeds.run * 0.8 or absf(angle_difference(ai.face, desired.angle())) < 1.9):
+			facing = ai.face
+		elif not desired.is_zero_approx():
+			facing = lerp_angle(velocity.angle(), desired.angle(), 1.0 - pace * 0.7) if velocity.dot(desired) > 0.0 else desired.angle()
+		elif player.sp > 0.6:
+			facing = velocity.angle()
+		elif not owns_ball and player.get("human") == null:
+			facing = atan2(ball.z - player.z, ball.x - player.x)
+	var turn_rate: float = speeds.turn * (1.2 - 0.58 * pace * pace) * (0.92 if owns_ball else 1.0)
+	player.turn = clampf(angle_difference(player.f, facing) / step, -turn_rate, turn_rate)
+	player.f = wrapf(player.f + player.turn * step, -PI, PI)
 
-func _angle_diff(a: float, b: float) -> float:
-	return _wrap_angle(a - b)
-
-func _wrap_angle(angle: float) -> float:
-	return fposmod(angle + PI * 3.0, TAU) - PI
-
-func _smooth(value: float) -> float:
-	var t: float = clampf(value, 0.0, 1.0)
-	return t * t * (3.0 - 2.0 * t)
-func resolve_bodies(players: Array, now: float) -> void:
+func resolve_bodies(players: Array, now: float, step: float = 1.0 / 60.0) -> void:
 	_body_players.clear()
 	for player: Dictionary in players:
 		if not bool(player["off"]) and float(player["down"]) <= now:
@@ -391,10 +365,20 @@ func resolve_bodies(players: Array, now: float) -> void:
 			var normal_speed: float = (float(b["vx"]) - float(a["vx"])) * nx + (float(b["vz"]) - float(a["vz"])) * nz
 			if normal_speed < 0.0:
 				var impulse: float = -normal_speed / (1.0 / mass_a + 1.0 / mass_b)
-				a["vx"] = float(a["vx"]) - impulse / mass_a * nx
-				a["vz"] = float(a["vz"]) - impulse / mass_a * nz
-				b["vx"] = float(b["vx"]) + impulse / mass_b * nx
-				b["vz"] = float(b["vz"]) + impulse / mass_b * nz
+				var normal := Vector2(nx, nz)
+				var tangent := normal.orthogonal()
+				var relative := Vector2(float(b.vx) - float(a.vx), float(b.vz) - float(a.vz))
+				# Shoulder contact takes out some sideways slip without locking players together.
+				var friction := clampf(-relative.dot(tangent) / (1.0 / mass_a + 1.0 / mass_b), -impulse * 0.22, impulse * 0.22)
+				var transfer := normal * impulse + tangent * friction
+				var change_a := transfer / mass_a
+				var change_b := transfer / mass_b
+				a.acceleration = a.get("acceleration", Vector2.ZERO) - change_a / step
+				b.acceleration = b.get("acceleration", Vector2.ZERO) + change_b / step
+				a["vx"] = float(a["vx"]) - change_a.x
+				a["vz"] = float(a["vz"]) - change_a.y
+				b["vx"] = float(b["vx"]) + change_b.x
+				b["vz"] = float(b["vz"]) + change_b.y
 				a["sp"] = sqrt(pow(float(a["vx"]), 2.0) + pow(float(a["vz"]), 2.0))
 				b["sp"] = sqrt(pow(float(b["vx"]), 2.0) + pow(float(b["vz"]), 2.0))
 
@@ -402,36 +386,96 @@ func _body_mass(player: Dictionary, now: float) -> float:
 	var attributes: Dictionary = player["a"]
 	var shield_factor: float = 1.35 if float(player.get("shield", 0.0)) > now else 1.0
 	return (68.0 + 24.0 * float(attributes["strength"]) + 8.0 * float(attributes["balance"])) * shield_factor
+
+func _contact_foot(player: Dictionary, offset: Vector2) -> float:
+	var side := Vector2.from_angle(player.f).cross(offset)
+	return signf(side) if absf(side) > 0.05 else -float(player.get("touchFoot", -1.0))
+
+func _foot_contact(ball: Dictionary, player: Dictionary, now: float, velocity: Vector2, interval: float) -> void:
+	player.touchT = now
+	player.nextTouchT = now + interval
+	ball.lastTouchT = now
+	ball.vx = velocity.x
+	ball.vz = velocity.y
+	ball.vy = minf(0.0, ball.vy * 0.15)
+	ball.spin = 0.0
+	ball.topspin = 0.0
+
+func _stride_velocity(velocity: Vector2, desired: Vector2, interval: float) -> Vector2:
+	# Estimate average movement until the next footfall, including a faster braking step.
+	var braking := velocity.dot(desired - velocity) < 0.0
+	return velocity.move_toward(desired, (14.0 if braking else 6.0) * interval)
+
+func first_touch(ball: Dictionary, player: Dictionary, now: float) -> void:
+	var velocity := Vector2(player.vx, player.vz)
+	var want: Variant = player.ai.want
+	var desired: Vector2 = Vector2(want.vx, want.vz) if want != null else player.get("intent", velocity)
+	var relative := Vector2(ball.vx, ball.vz) - velocity
+	var control: float = player.a.ballControl
+	var interval := 0.12 + 0.08 * (1.0 - control)
+	var cushion := velocity.lerp(desired.limit_length(velocity.length() + 2.5), 0.5 + 0.2 * control) + relative * (0.16 - 0.14 * control)
+	# At full stretch, cushion enough to leave room to brake on the next step.
+	var stride := _stride_velocity(velocity, desired, interval)
+	var gap := Vector2(ball.x - player.x, ball.z - player.z) + (cushion - stride) * interval
+	cushion += (gap.limit_length(0.55) - gap) / interval
+	player.sprintTouch = false
+	player.touchFoot = _contact_foot(player, Vector2(ball.x - player.x, ball.z - player.z))
+	_foot_contact(ball, player, now, cushion, interval)
+
 func dribble_ball(ball: Dictionary, player: Dictionary, now: float, phase: String, goalkeeper_holding: bool, step: float = 1.0 / 60.0) -> void:
-	var attributes: Dictionary = player["a"]
-	var control: float = float(attributes["ballControl"]) * 0.6 + float(attributes["dribbling"]) * 0.4
-	var ahead: float = 0.42 + minf(0.55, float(player["sp"]) * 0.07)
-	var target_x: float = float(player["x"]) + cos(float(player["f"])) * ahead
-	var target_z: float = float(player["z"]) + sin(float(player["f"])) * ahead
-	if float(player["sp"]) > 6.6 and now > float(player["touchCool"]) and not bool(player["gk"]) and phase == "play":
-		var push: float = 1.22 + (1.0 - control) * 0.35
-		ball["owner"] = null
-		ball["vx"] = float(player["vx"]) * push
-		ball["vz"] = float(player["vz"]) * push
-		ball["y"] = BALL_RADIUS
-		ball["vy"] = 0.0
-		player["touchCool"] = now + 0.42 + control * 0.35
-		ball["lastTouchT"] = now
+	if goalkeeper_holding:
+		ball.x = player.x + cos(player.f) * 0.3
+		ball.z = player.z + sin(player.f) * 0.3
+		ball.y = 1.05
+		ball.vx = 0.0
+		ball.vy = 0.0
+		ball.vz = 0.0
 		return
-	var spring: float = 12.0 + control * 10.0
-	ball["vx"] = float(player["vx"]) + (target_x - float(ball["x"])) * spring
-	ball["vz"] = float(player["vz"]) + (target_z - float(ball["z"])) * spring
-	ball["vy"] = 0.0
-	ball["y"] = BALL_RADIUS
-	ball["x"] = float(ball["x"]) + float(ball["vx"]) * step
-	ball["z"] = float(ball["z"]) + float(ball["vz"]) * step
-	ball["roll"] = float(ball.get("roll", 0.0)) + sqrt(pow(float(ball["vx"]), 2.0) + pow(float(ball["vz"]), 2.0)) * step / BALL_RADIUS
-	if bool(player["gk"]) and goalkeeper_holding:
-		ball["x"] = float(player["x"]) + cos(float(player["f"])) * 0.3
-		ball["z"] = float(player["z"]) + sin(float(player["f"])) * 0.3
-		ball["y"] = 1.05
-		ball["vx"] = 0.0
-		ball["vz"] = 0.0
+	var offset := Vector2(ball.x - player.x, ball.z - player.z)
+	if offset.length_squared() > FOOT_REACH * FOOT_REACH or ball.y > 1.1 or player.get("down", 0.0) > now or player.get("off", false):
+		ball.owner = null
+		return
+	if phase != "play" or player.touchCool > now or ball.y > 0.5:
+		return
+	var velocity := Vector2(player.vx, player.vz)
+	var speed := velocity.length()
+	var desired: Vector2 = player.get("intent", velocity)
+	var travel := Vector2(ball.vx, ball.vz)
+	if speed < 0.1 and travel.length_squared() < 0.01:
+		return
+	# Braking the runner does not brake a sprint touch already travelling away.
+	if player.get("sprintTouch", false) and travel.dot(desired) < -0.6 * travel.length() * desired.length():
+		return
+	if now + 0.000001 < player.get("nextTouchT", 0.0):
+		# A plant or sharp cut allows an early contact, never a continuous pull.
+		if now - player.touchT < 0.1 or (travel - desired).length_squared() < 6.25:
+			return
+	var control: float = player.a.ballControl * 0.6 + player.a.dribbling * 0.4
+	var pace := clampf(speed / player.get("carryTop", 8.0), 0.0, 1.0)
+	player.sprintTouch = pace > 0.85 and velocity.dot(desired) > 0.0
+	# Short walking steps take longer than a running footfall.
+	var interval := 0.18 + 0.1 * pace * pace + 0.04 * (1.0 - control)
+	interval = maxf(interval, lerpf(0.43, 0.25, smoothstep(1.5, 5.0, speed)))
+	interval = roundf(interval / step) * step
+	player.touchFoot = _contact_foot(player, offset)
+	var push := Vector2.ZERO
+	if desired.is_zero_approx():
+		# A sole trap leaves just enough roll for the runner's braking distance.
+		push = velocity * minf(0.5, speed / (2.0 * _braking_grip(player.a) * interval))
+	else:
+		var stride := _stride_velocity(velocity, desired, interval)
+		var forward := desired.normalized()
+		var lead := 0.33 + 0.16 * pace * pace + 0.07 * (1.0 - control)
+		if player.sprintTouch:
+			lead += 0.08
+		# Push across the body with less lateral roll at sprint speed.
+		var across := lerpf(0.09, 0.04, pace * pace)
+		var target := forward * lead + forward.orthogonal() * float(player.touchFoot) * across
+		# Solve one rolling impulse for the next stride. The ball is never parented.
+		push = stride + (target - offset) / interval
+		push += push.normalized() * (ROLL_DECELERATION + ROLL_SPEED_DRAG * speed) * interval * 0.5
+		push = push.limit_length(speed + 2.6)
+	_foot_contact(ball, player, now, push, interval)
 
 func update_fatigue(players: Array, real_length: float, step: float = 1.0 / 60.0) -> void:
 	var duration_scale: float = 1.0 / maxf(240.0, real_length)

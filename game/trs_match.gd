@@ -5,6 +5,12 @@ const DT: float = 1.0 / 60.0
 const GRAVITY: float = 9.81
 const BALL_RADIUS: float = 0.11
 const RECORD_SECONDS: float = 14.0
+const STRIKES := ["pass", "shoot", "cross", "through"]
+const GOAL_CHOICE_SECONDS := 4.0
+const GOAL_CHOICES := {
+	"sprint": {"pass": "griddy", "shoot": "siuuu", "cross": "arms_wide", "through": "knee_slide"},
+	"support": {"pass": "shush", "shoot": "punch_air"}
+}
 const PITCH_PRO: Dictionary = {
 	"L": 54.0, "W": 34.0, "boxDepth": 16.5, "boxHalfW": 20.16, "sixDepth": 5.5,
 	"sixHalfW": 9.16, "penSpot": 11.0, "goalHalfW": 3.66, "goalH": 2.44,
@@ -81,6 +87,7 @@ var endReason: Variant = null
 var done := false
 var breakKind: Variant = null
 var waitReplay := false
+var skip_goal := false
 var pensGoalFlag := false
 var shootoutWait := 0.0
 var highlights: Array = []
@@ -230,6 +237,7 @@ func make_player(data: Dictionary, team: Dictionary, slot: int) -> Dictionary:
 		"a": attributes, "num": data["number"], "name": data["name"], "ovr": data["rating"],
 		"x": 0.0, "z": 0.0, "px": 0.0, "pz": 0.0, "vx": 0.0, "vz": 0.0,
 		"f": 0.0, "pf": 0.0, "sp": 0.0, "dist": 0.0, "turn": 0.0, "stamina": 1.0,
+		"intent": Vector2.ZERO, "touchT": -1.0, "nextTouchT": 0.0, "touchFoot": -1.0,
 		"act": null, "acts": [], "emos": [], "lock": 0.0, "down": 0.0, "beaten": 0.0,
 		"cool": 0.0, "tackleCool": 0.0, "touchCool": 0.0, "yellow": 0, "red": false,
 		"off": false, "human": null, "cmd": null, "pending": null,
@@ -289,7 +297,8 @@ func kickoff_spot(player: Dictionary, x: float, z: float, kickoff_team: int) -> 
 	var relative_x_value: float = minf(float(team["dir"]) * x, -0.5)
 	x = float(team["dir"]) * relative_x_value
 	if player["team"] != kickoff_team:
-		var radius: float = float(P.get("arcR", 9.15)) + 0.3
+		# Even a runner stopping on the near edge of the target must clear the circle.
+		var radius: float = float(P.arcR) + TRSPhysics.TARGET_TOLERANCE + 0.1
 		var distance := Vector2(x, z).length()
 		if distance < radius:
 			if distance < 0.01:
@@ -304,9 +313,13 @@ func setup_kickoff(team_index: int, teleport: bool) -> void:
 	var kickoff_direction: float = float(teams[team_index]["dir"])
 	restart = {"type": "kickoff", "team": team_index, "x": 0.0, "z": 0.0,
 		"tx": -kickoff_direction * 0.35, "tz": 0.0, "face": 0.0 if kickoff_direction > 0.0 else PI,
-		"ready": false, "t": time}
+		"ready": false, "t": time, "returning": not teleport}
 	phase = "kickoff"
 	goalLock = 0.0
+	ball.frozen = not teleport
+	ball.px = 0.0
+	ball.pz = 0.0
+	ball.py = BALL_RADIUS
 	ball["x"] = 0.0
 	ball["z"] = 0.0
 	ball["y"] = BALL_RADIUS
@@ -334,10 +347,15 @@ func setup_kickoff(team_index: int, teleport: bool) -> void:
 			player["ai"]["tx"] = position["x"]
 			player["ai"]["tz"] = position["z"]
 			player["ai"]["want"] = null
+			player.ai.face = null
+			player.ai.speed = "run" if teleport else "sprint"
+			player.act = null
 			player["lock"] = 0.0
 			player["down"] = 0.0
 			player["pending"] = null
 			player["sliding"] = null
+			player["touchCool"] = 0.0
+			player["nextTouchT"] = 0.0
 			if teleport:
 				player["x"] = position["x"]
 				player["px"] = position["x"]
@@ -369,10 +387,12 @@ func setup_kickoff(team_index: int, teleport: bool) -> void:
 				if teleport:
 					support["x"] = support["ai"]["tx"]
 					support["z"] = support["ai"]["tz"]
-	ref["x"] = -6.0
-	ref["px"] = -6.0
-	ref["z"] = -8.0
-	ref["pz"] = -8.0
+	if teleport:
+		ref["x"] = -6.0
+		ref["px"] = -6.0
+		ref["z"] = -8.0
+		ref["pz"] = -8.0
+	_control_restart_taker(restart)
 	event("kickoff", {"team": team_index})
 
 func period() -> Variant:
@@ -451,6 +471,11 @@ func controlled(controller: Dictionary, player: Variant) -> void:
 		return
 	if controller["player"] != null:
 		controller["player"]["human"] = null
+		controller["player"]["ai"]["want"] = null
+		controller["player"]["ai"]["thought"] = false
+		if ai != null:
+			ai.tactics_time = -INF
+	controller["charging"] = null
 	controller["player"] = player
 	if player != null:
 		player["human"] = controller["id"]
@@ -496,7 +521,8 @@ func step() -> void:
 		return
 	steps += 1
 	time += DT
-	for player: Dictionary in all_players():
+	var players := all_players()
+	for player: Dictionary in players:
 		player["px"] = player["x"]
 		player["pz"] = player["z"]
 		player["pf"] = player["f"]
@@ -507,27 +533,30 @@ func step() -> void:
 		official["px"] = official["x"]
 		official["pz"] = official["z"]
 		official["pf"] = official["f"]
+	chargeUI = null
 	for controller: Dictionary in humans:
 		apply_human(controller)
-	if ai != null:
+	# Preserve the kickoff spots, including those of the supporting runner and human players.
+	if ai != null and not (phase == "kickoff" and restart.returning):
 		ai.update(DT)
 	phase_step()
-	var players := all_players()
 	for player: Dictionary in players:
 		if not player["off"]:
 			_physics.move_player(player, ball, P, time, DT, ball["owner"] == player)
-	if phase == "play":
+	if phase == "play" or phase == "goal":
 		_physics.resolve_bodies(players, time)
 	move_officials()
 	ball_step()
 	if phase == "play":
+		if ai != null:
+			ai.save_step()
 		contacts()
 		slide_contacts()
 		check_ball()
 		if pens == null or not pens.get("active", false):
 			update_clock()
 			possession()
-	elif phase in ["restart", "kickoff", "dead", "goal"] and pens == null:
+	elif phase in ["restart", "kickoff", "dead"] and pens == null and not (phase == "kickoff" and restart.returning and not restart.ready):
 		update_clock(true)
 	_physics.update_fatigue(players, realLen, DT)
 	for player: Dictionary in players:
@@ -535,6 +564,17 @@ func step() -> void:
 	for controller: Dictionary in humans:
 		controller["prev"] = controller["cmd"].duplicate(true)
 	rec_frame()
+
+func _kickoff_clear() -> bool:
+	for team: Dictionary in teams:
+		for player: Dictionary in team.players:
+			if player.off or player == restart.taker:
+				continue
+			if team.dir * player.x > 0.0:
+				return false
+			if team.idx != restart.team and Vector2(player.x, player.z).length() < P.arcR:
+				return false
+	return true
 
 func phase_step() -> void:
 	var now: float = time
@@ -545,12 +585,16 @@ func phase_step() -> void:
 			pendingRestart = null
 		return
 	if phase == "goal":
-		if now - stopT > float(opts.get("goalPause", 7.0)) and not waitReplay:
+		if skip_goal or (now - stopT > GOAL_CHOICE_SECONDS + float(opts.get("goalPause", 7.0)) and not waitReplay):
 			kickoff_after_goal()
 		return
 	if phase not in ["restart", "kickoff"]:
 		return
 	if restart == null:
+		return
+	if restart.has("throwRelease"):
+		if now >= restart.throwRelease:
+			take_restart(restart.throwOptions)
 		return
 	var taker: Variant = restart["taker"]
 	if taker == null or taker["off"]:
@@ -558,20 +602,32 @@ func phase_step() -> void:
 		return
 	var distance := Vector2(taker["x"] - restart["tx"], taker["z"] - restart["tz"]).length()
 	if not restart["ready"]:
-		if distance < 0.5 or now - restart["t"] > 4.5:
+		# Return to centre under the same traction limits; the set-piece timeout would snap a distant runner.
+		if restart.get("returning", false):
+			var offset := Vector2(restart.tx - taker.x, restart.tz - taker.z)
+			var approach := (offset * 5.0).limit_length(8.0)
+			taker.ai.want = {"vx": approach.x, "vz": approach.y}
+			if distance > 0.07 or not _kickoff_clear():
+				return
+			taker.ai.want = null
+			taker.ai.face = restart.face
+		elif distance >= 0.5 and now - restart["t"] <= 4.5:
+			return
+		else:
 			taker["x"] = restart["tx"]
 			taker["z"] = restart["tz"]
-			taker["vx"] = 0.0
-			taker["vz"] = 0.0
-			restart["ready"] = true
-			restart["readyT"] = now
 			taker["f"] = restart.get("face", taker["f"])
-			place_ball(restart)
+		taker["vx"] = 0.0
+		taker["vz"] = 0.0
+		restart["ready"] = true
+		restart["readyT"] = now
+		place_ball(restart)
 	else:
 		taker["ai"]["tx"] = restart["tx"]
 		taker["ai"]["tz"] = restart["tz"]
 		taker["ai"]["face"] = restart["face"]
-		taker["f"] = restart["face"]
+		if not restart.get("returning", false):
+			taker["f"] = restart["face"]
 		if taker["human"] == null and ai != null:
 			var delay: float = 2.0 if restart["type"] == "penalty" else 0.9 if restart["type"] == "kickoff" else 0.55 + random_value() * 0.5
 			if now - restart["readyT"] > delay:
@@ -586,56 +642,83 @@ func apply_human(controller: Dictionary) -> void:
 	var now: float = time
 	var pressed := func(action: String) -> bool: return bool(command.get(action, false)) and not bool(previous.get(action, false))
 	var released := func(action: String) -> bool: return not bool(command.get(action, false)) and bool(previous.get(action, false))
-	if phase in ["goal", "break", "fulltime", "dead"]:
+	if phase == "goal":
+		if pressed.call("pause"):
+			skip_goal = true
+		if ai != null and ai.cel != null and controller.ti == ai.cel.team:
+			for modifier: String in GOAL_CHOICES:
+				if command.get(modifier, false):
+					for button: String in GOAL_CHOICES[modifier]:
+						if pressed.call(button):
+							ai.choose_celebration(GOAL_CHOICES[modifier][button])
+		if player != null and time - stopT < GOAL_CHOICE_SECONDS:
+			var move := Vector2(command.get("mx", 0.0), command.get("mz", 0.0)).limit_length() * 5.0
+			player.ai.want = {"vx": move.x, "vz": move.y}
+		return
+	if phase in ["break", "fulltime", "dead"]:
 		if player != null:
 			player["ai"]["want"] = null
 		return
 	if player == null or player["off"]:
 		pick_player_for(controller, true)
 		return
-	var direction_x: float = float(command.get("mx", 0.0))
-	var direction_z: float = float(command.get("mz", 0.0))
-	var magnitude := minf(1.0, Vector2(direction_x, direction_z).length())
+	var input := Vector2(command.get("mx", 0.0), command.get("mz", 0.0)).limit_length()
+	var direction_x := input.x
+	var direction_z := input.y
+	var magnitude := input.length()
 	var has_ball: bool = ball["owner"] == player
 	var speeds: Dictionary = _physics.player_speeds(player["a"], player["stamina"])
+	var aim := input if magnitude > 0.2 else Vector2.ZERO
+	if controller.charging != null:
+		if not aim.is_zero_approx():
+			controller.charging.aim = aim
+		else:
+			aim = controller.charging.aim
 	if pressed.call("switch") and not has_ball:
 		pick_player_for(controller, false, direction_x if magnitude > 0.3 else 0.0, direction_z if magnitude > 0.3 else 0.0)
 		return
 	if phase in ["restart", "kickoff"] and restart != null and restart["taker"] == player:
 		var restart_type: String = restart["type"]
-		player["ai"]["want"] = {"vx": 0.0, "vz": 0.0}
-		if not restart["ready"]:
-			return
-		for action: String in ["pass", "shoot", "cross", "through"]:
+		# Read the press before phase_step marks a newly arrived taker ready.
+		for action: String in STRIKES:
 			if pressed.call(action):
-				controller["charging"] = {"k": action, "t0": now}
+				controller.charging = {"k": action, "t0": now, "aim": aim}
+		if not restart["ready"]:
+			player["ai"]["want"] = null
+			if controller.charging != null and released.call(controller.charging.k):
+				controller.charging = null
+			return
+		player["ai"]["want"] = {"vx": 0.0, "vz": 0.0}
 		var charge: Variant = controller.get("charging")
 		if charge != null and released.call(charge["k"]):
-			var power: float = clampf((now - charge["t0"]) if charge != null else 0.5, 0.0, 1.0)
-			if charge["k"] == "pass":
-				take_restart({"kind": "ground", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "assist": controller["passAssist"]})
-			elif charge["k"] == "shoot":
-				take_restart({"kind": "shot" if restart["type"] == "freekick" else "long", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "placed": bool(command.get("skill", false))})
-			elif charge["k"] == "cross":
-				take_restart({"kind": "cross" if restart["type"] == "corner" else "long", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "long": true, "low": bool(command.get("skill", false))})
-			else:
-				take_restart({"kind": "through", "dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power})
+			var kick := {"dirx": aim.x, "dirz": aim.y, "power": clampf(now - charge.t0, 0.0, 1.0)}
+			match charge.k:
+				"pass":
+					kick.kind = "ground"
+					kick.assist = controller.passAssist
+				"shoot":
+					kick.kind = "shot" if restart_type == "freekick" else "long"
+					kick.placed = command.get("skill", false)
+				"cross":
+					kick.kind = "cross" if restart_type == "corner" else "long"
+					kick.long = true
+					kick.low = command.get("skill", false)
+				"through":
+					kick.kind = "through"
+			take_restart(kick)
 			controller["charging"] = null
 		if restart_type in ["penalty", "freekick"]:
 			aimHint = {"x": direction_x, "z": direction_z}
 		return
-	var ball_incoming: bool = intended != null and intended.get("to") == player and ball["owner"] == null
 	if phase != "play":
-		var rest_speed: float = speeds["run"]
-		player["ai"]["want"] = {"vx": direction_x / magnitude * rest_speed * magnitude if magnitude > 0.08 else 0.0, "vz": direction_z / magnitude * rest_speed * magnitude if magnitude > 0.08 else 0.0}
+		player.ai.want = null if phase == "kickoff" and restart.returning else {"vx": direction_x * speeds.run, "vz": direction_z * speeds.run}
 		return
-	var requested_speed := 0.0
-	if magnitude >= 0.08:
-		requested_speed = speeds["sprint"] if command.get("sprint", false) else speeds["run"] * clampf(magnitude * 1.1, 0.35, 1.0)
+	var incoming := ball_incoming(player)
+	var top_speed: float = speeds.walk if command.get("walk", false) else speeds.sprint if command.get("sprint", false) else speeds.run
+	var want := input * top_speed
 	if command.get("shield", false) and has_ball:
-		requested_speed = minf(requested_speed, 2.2)
-	var want := Vector2(direction_x / magnitude * requested_speed, direction_z / magnitude * requested_speed) if magnitude > 0.08 else Vector2.ZERO
-	if magnitude < 0.08 and not has_ball and ai != null and ball_incoming:
+		want = want.limit_length(2.2)
+	if magnitude < 0.08 and ai != null and incoming:
 		var intercept_point: Dictionary = ai.intercept(player)
 		var offset := Vector2(intercept_point["x"] - player["x"], intercept_point["z"] - player["z"])
 		if offset.length() > 0.3:
@@ -654,15 +737,31 @@ func apply_human(controller: Dictionary) -> void:
 	player["ai"]["want"] = {"vx": want.x, "vz": want.y}
 	if command.get("shield", false) and has_ball:
 		shield_player(player)
-	if (pressed.call("gkRush") or pressed.call("through")) and not has_ball and not (carrier != null and carrier["team"] == player["team"]):
+	if (pressed.call("gkRush") or pressed.call("through")) and not incoming and not has_ball and not (carrier != null and carrier["team"] == player["team"]):
 		var keeper_player: Variant = goalkeeper(player["team"])
 		if keeper_player != null and keeper_player["human"] == null:
 			keeper_player["ai"]["rushUntil"] = now + 1.6
 	if pressed.call("support") and ai != null:
 		ai.call_support(player, has_ball)
-	var actions: Array[String] = ["pass", "shoot", "cross", "through"]
-	if has_ball or ball_incoming:
-		for action: String in actions:
+	var queued: Variant = controller.get("tapShot")
+	if queued != null and (queued.player != player or not has_ball):
+		controller.erase("tapShot")
+		queued = null
+	if has_ball and controller.device.begins_with("pad-") and pressed.call("pass"):
+		var charging: Variant = controller.get("charging")
+		if (queued != null and now < queued.until) or (charging != null and charging.k in ["shoot", "cross"]):
+			if dribble_skill(player, "fakeshot", direction_x, direction_z):
+				controller.erase("tapShot")
+				controller.charging = null
+				return
+	if queued != null and (now >= queued.until or pressed.call("shoot")):
+		controller.erase("tapShot")
+		if now < queued.until:
+			queued.options.low = true
+		shoot_ball(player, queued.options)
+		return
+	if has_ball or incoming:
+		for action: String in STRIKES:
 			if pressed.call(action):
 				if command.get("skill", false) and has_ball:
 					var skill_name := "nutmeg" if action == "pass" else "fakeshot" if action == "shoot" else "sombrero" if action == "cross" else "rainbow"
@@ -670,13 +769,14 @@ func apply_human(controller: Dictionary) -> void:
 					controller["skillUsed"] = now
 					controller["charging"] = null
 					return
-				controller["charging"] = {"k": action, "t0": now}
+				controller.charging = {"k": action, "t0": now, "aim": aim, "shotModifier": command.get("shotModifier", "")}
 		if has_ball and pressed.call("skill"):
-			controller["skillPress"] = now
-		if has_ball and released.call("skill") and now - float(controller.get("skillUsed", 0.0)) > 0.3 and now - float(controller.get("skillPress", now)) < 0.35:
+			controller.skillPress = now
+			controller.skillFacing = player.f
+		if has_ball and released.call("skill") and now - float(controller.get("skillUsed", -1.0)) > 0.3 and now - float(controller.get("skillPress", -1.0)) < 0.35:
 			var skill_name := "stepover" if player["sp"] > 2.5 else "bodyfeint"
 			if magnitude > 0.3:
-				var relative_direction: float = _angle_difference(atan2(direction_z, direction_x), player["f"])
+				var relative_direction: float = _angle_difference(atan2(direction_z, direction_x), controller.skillFacing)
 				if absf(relative_direction) < 0.5:
 					skill_name = "burst"
 				elif absf(relative_direction) > 2.4:
@@ -694,14 +794,23 @@ func apply_human(controller: Dictionary) -> void:
 			dribble_skill(player, right_skill, right_stick["x"], right_stick["z"])
 		controller["rsPrev"] = right_stick
 		var charge: Variant = controller.get("charging")
-		if charge != null and released.call(charge["k"]):
-			var action: String = charge["k"]
-			var charge_duration: float = 0.95 if action == "shoot" else 0.8
-			var power := clampf((now - charge["t0"]) / charge_duration, 0.0, 1.0)
+		if charge == null:
+			return
+		var action: String = charge.k
+		var modifier: String = command.get("shotModifier", "")
+		if action == "shoot" and not modifier.is_empty():
+			charge.shotModifier = modifier
+		var power := clampf((now - charge.t0) / (0.70 if action == "shoot" else 0.55), 0.0, 1.0)
+		if released.call(action):
 			controller["charging"] = null
-			var options: Dictionary = {"dirx": direction_x if magnitude > 0.2 else 0.0, "dirz": direction_z if magnitude > 0.2 else 0.0, "power": power, "assist": controller["passAssist"]}
+			var options := {"dirx": aim.x, "dirz": aim.y, "power": power, "assist": controller.shotAssist if action == "shoot" else controller.passAssist}
+			var shot_kind: String = charge.shotModifier
+			if shot_kind.is_empty():
+				shot_kind = "placed" if command.get("skill", false) else "chip" if command.get("shield", false) else "shot"
 			if not has_ball:
-				var pending_kind := "shot" if action == "shoot" else "pass" if action == "pass" else "cross" if action == "cross" else "through"
+				if action == "shoot":
+					options["shotKind"] = shot_kind
+				var pending_kind := "shot" if action == "shoot" else action
 				options["kind"] = pending_kind
 				options["t"] = now
 				player["pending"] = options
@@ -714,12 +823,13 @@ func apply_human(controller: Dictionary) -> void:
 				var is_wide: bool = absf(player["z"]) > P["W"] * 0.45 and relative_x(player["team"], player["x"]) > P["L"] * 0.35
 				pass_ball(player, options.merged({"kind": "cross" if is_wide else "lob", "low": command.get("skill", false)}, true))
 			else:
-				var shot_kind := "placed" if command.get("skill", false) else "chip" if command.get("shield", false) else "shot"
-				var shot_options := options.merged({"kind": shot_kind}, true)
-				shot_options["assist"] = controller["shotAssist"]
-				shoot_ball(player, shot_options)
-		charge = controller.get("charging")
-		chargeUI = {"k": charge["k"], "v": clampf((now - charge["t0"]) / (0.95 if charge["k"] == "shoot" else 0.8), 0.0, 1.0), "side": controller["ti"]} if charge != null else null
+				options["kind"] = shot_kind
+				if shot_kind != "chip" and controller.device.begins_with("pad-"):
+					controller.tapShot = {"player": player, "options": options, "until": now + 0.14}
+				else:
+					shoot_ball(player, options)
+		else:
+			chargeUI = {"k": action, "v": power, "side": controller.ti}
 	else:
 		controller["charging"] = null
 		if pressed.call("tackle") or pressed.call("cross"):
@@ -739,10 +849,15 @@ func ball_step() -> void:
 		return
 	var owner: Variant = ball["owner"]
 	if owner != null:
+		var previous_touch: float = owner.touchT
 		_physics.dribble_ball(ball, owner, time, phase, gkHolding == owner, DT)
-		ball["heading"] = owner["f"]
-	else:
-		_physics.step_free_ball(ball, P, DT)
+		if gkHolding == owner:
+			ball["heading"] = owner["f"]
+			return
+		if owner.touchT != previous_touch:
+			set_last(owner)
+			fx_add("touch", {"power": owner.sp / 10.0})
+	_physics.step_free_ball(ball, P, DT)
 
 func move_officials() -> void:
 	var ball_x: float = ball["x"]
@@ -795,6 +910,8 @@ func possession() -> void:
 		ai.gk_distribute(gkHolding, true)
 
 func slide_contacts() -> void:
+	if gkHolding != null:
+		return
 	for player: Dictionary in all_players():
 		var sliding: Variant = player.get("sliding")
 		if sliding == null or sliding["hit"]:
@@ -887,6 +1004,9 @@ func score_goal(team_index: int) -> void:
 	fx_add("whistle")
 	phase = "goal"
 	stopT = time
+	skip_goal = false
+	for controller: Dictionary in humans:
+		controller.charging = null
 	ball["owner"] = null
 	intended = null
 	offsideSnap = null
@@ -1048,22 +1168,21 @@ func pass_target(player: Dictionary, direction: float, kind: String, assist: boo
 		else:
 			wanted_distance = 14.0
 		var free_space: Variant = nearest(opponent(player["team"]), teammate["x"], teammate["z"])
-		var score_value := -angle * 16.0 - absf(distance - wanted_distance) * 0.35 + (minf(float(free_space["d"]), 6.0) if free_space != null else 6.0) * 1.1 - (14.0 if teammate["gk"] else 0.0)
+		var aim_weight := 28.0 if player.human != null and not wide else 16.0
+		var score_value := -angle * aim_weight - absf(distance - wanted_distance) * 0.35 + (minf(float(free_space["d"]), 6.0) if free_space != null else 6.0) * 1.1 - (14.0 if teammate["gk"] else 0.0)
 		score_value -= _lane_risk(player, teammate["x"], teammate["z"], kind) * 12.0
 		if kind == "cross":
 			score_value += 14.0 if in_box(teams[player["team"]]["dir"], teammate["x"], teammate["z"]) else -8.0
 		if score_value > best_score:
 			best_score = score_value
 			best = teammate
-	if best == null and assist and not wide:
+	if best == null and assist and not wide and (phase != "play" or restart != null):
 		return pass_target(player, direction, kind, assist, power, true)
 	if best != null and assist:
 		var lead: Dictionary = lead_point(player, best, kind) if kind == "through" else {"x": best["x"] + best["vx"] * 0.35, "z": best["z"] + best["vz"] * 0.35}
 		return {"to": best, "x": lead["x"], "z": lead["z"]}
-	var default_power := 0.4 if kind == "ground" else 0.5
-	var fallback_distance := 8.0 + (float(power) if power != null else default_power) * 30.0 if kind != "through" and kind != "ground" else (8.0 + (float(power) if power != null else 0.4) * 30.0 if kind == "ground" else 20.0 + (float(power) if power != null else 0.5) * 18.0)
-	if kind != "ground" and kind != "through":
-		fallback_distance = 18.0 + (float(power) if power != null else 0.5) * 30.0
+	var strength := clampf(float(power), 0.0, 1.0) if power != null else (0.4 if kind == "ground" else 0.5)
+	var fallback_distance := lerpf(5.0, 38.0, strength) if kind == "ground" else lerpf(10.0, 38.0, strength) if kind == "through" else lerpf(18.0, 48.0, strength)
 	return {"to": null, "x": b["x"] + cos(direction) * fallback_distance, "z": b["z"] + sin(direction) * fallback_distance}
 
 func lead_point(player: Dictionary, receiver: Dictionary, kind: String) -> Dictionary:
@@ -1113,25 +1232,35 @@ func fx_add(effect_type: String, details: Dictionary = {}) -> void:
 	if fx.size() > 80:
 		fx.pop_front()
 
+func _can_strike(player: Dictionary, options: Dictionary) -> bool:
+	if player.off or player.down > time:
+		return false
+	if phase == "play" and restart != null and restart.ready and restart.taker == player and options.get("set", false):
+		return true
+	if ball.frozen or (ball.owner != player and not (ball.owner == null and options.get("first", false))):
+		return false
+	var offset := Vector2(ball.x - player.x, ball.z - player.z)
+	return gkHolding == player or (ball.y <= 1.1 and offset.length_squared() <= TRSPhysics.FOOT_REACH * TRSPhysics.FOOT_REACH)
+
 func pass_ball(player: Dictionary, options: Dictionary) -> bool:
 	var now := time
 	var y_from_hands := false
-	if ball["owner"] != player and not options.get("first", false) and not options.get("throwIn", false) and not options.get("set", false):
+	if not _can_strike(player, options):
 		return false
 	var target_x: float = float(options["x"]) if options.has("x") else 0.0
 	var target_z: float = float(options["z"]) if options.has("z") else 0.0
 	var receiver: Variant = options.get("to")
 	var kind: String = str(options.get("kind", "ground"))
-	if not options.has("x"):
+	if receiver != null and (kind == "through" or not options.has("x")):
+		var lead := lead_point(player, receiver, kind)
+		target_x = lead["x"]
+		target_z = lead["z"]
+	elif not options.has("x"):
 		var direction := atan2(float(options.get("dirz", 0.0)), float(options.get("dirx", 0.0))) if float(options.get("dirx", 0.0)) != 0.0 or float(options.get("dirz", 0.0)) != 0.0 else float(player["f"])
 		var target := pass_target(player, direction, kind, options.get("assist", true), options.get("power"))
 		receiver = target["to"]
 		target_x = target["x"]
 		target_z = target["z"]
-	elif receiver != null and kind == "through":
-		var lead := lead_point(player, receiver, kind)
-		target_x = lead["x"]
-		target_z = lead["z"]
 	if gkHolding == player:
 		gkHolding = null
 		y_from_hands = true
@@ -1141,6 +1270,8 @@ func pass_ball(player: Dictionary, options: Dictionary) -> bool:
 	var body_angle := absf(_angle_difference(atan2(target_z - ball["z"], target_x - ball["x"]), player["f"]))
 	var skill: float = (player["a"]["passing"] * 0.6 + player["a"]["vision"] * 0.1 + 0.3 * player["a"]["dribbling"]) if kind == "cross" else player["a"]["passing"] * 0.75 + player["a"]["vision"] * 0.25
 	var error := ((1.0 - skill) * 0.085 + pressure * 0.05 + clampf(body_angle - 0.6, 0.0, 2.0) * 0.03 + (0.035 if options.get("first", false) else 0.0) + (0.02 if distance > 35.0 else 0.0)) * execution
+	if player.human != null:
+		error *= 0.55
 	if options.get("throwIn", false):
 		error *= 0.5
 	var angle_initial := atan2(target_z - ball["z"], target_x - ball["x"]) + gaussian_value() * error
@@ -1148,13 +1279,18 @@ func pass_ball(player: Dictionary, options: Dictionary) -> bool:
 	var horizontal_speed: float
 	var vertical_speed := 0.0
 	var angle := angle_initial
-	var start_height: float = 2.0 if options.get("throwIn", false) else 1.2 if y_from_hands and kind == "ground" else BALL_RADIUS
+	var start_height: float = 2.0 if options.get("throwIn", false) else 1.2 if y_from_hands and kind == "ground" else ball.y if options.get("first", false) else BALL_RADIUS
 	var spin := (gaussian_value() * 1.2 + float(options.get("curl", 0.0))) if kind == "cross" else 0.0
 	if kind == "ground" or kind == "through":
-		var firm: float = lerpf(0.7, 1.3, float(options["power"])) if options.has("power") and not options.get("assistPower", false) else 1.0
+		var firm: float = lerpf(0.6, 1.4, clampf(options.power, 0.0, 1.0)) if options.has("power") and not options.get("assistPower", false) else 1.0
+		if player.human != null and receiver != null:
+			# Assisted taps select a nearby runner, not a ball that dies halfway there.
+			firm = maxf(firm, 0.96)
 		horizontal_speed = minf(28.0, float(_physics.ground_pass(kind, distance * length_error, firm)["v0"]))
 	else:
 		var flight_time := _physics.loft_time(kind, distance)
+		if options.has("power") and not options.get("assistPower", false):
+			flight_time *= lerpf(1.15, 0.85, clampf(options.power, 0.0, 1.0))
 		var loft := _physics.loft_for(ball["x"], start_height, ball["z"],
 			ball["x"] + cos(angle_initial) * distance * length_error,
 			ball["z"] + sin(angle_initial) * distance * length_error, flight_time, spin)
@@ -1178,7 +1314,7 @@ func pass_ball(player: Dictionary, options: Dictionary) -> bool:
 	player["touchCool"] = now + 0.28
 	player["lock"] = now + (0.6 if options.get("throwIn", false) else 0.22)
 	var clip: String = "throw_in" if options.get("throwIn", false) else "pass_first" if options.get("first", false) else "cross" if kind == "cross" else "pass_long" if kind == "long" or kind == "lob" else "pass"
-	player["act"] = {"clip": clip, "t0": now, "t1": now + (0.9 if options.get("throwIn", false) else 0.55), "p": {}}
+	player["act"] = {"clip": clip, "t0": now, "t1": now + (0.9 if options.get("throwIn", false) else 0.55), "p": _strike_contact(player)}
 	stats[player["team"]]["passes"] += 1
 	player["st"]["passes"] += 1
 	var key_pass: bool = receiver != null and relative_x(player["team"], target_z) > 0.0 and relative_x(player["team"], target_x) > P["L"] * 0.55
@@ -1207,7 +1343,7 @@ func expected_goals(player: Dictionary, x: float, z: float) -> float:
 
 func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
 	var now := time
-	if ball["owner"] != player and not options.get("first", false) and not options.get("set", false):
+	if not _can_strike(player, options):
 		return false
 	var team_index: int = player["team"]
 	var target_goal := goal_x(team_index)
@@ -1215,22 +1351,21 @@ func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
 	var kind: String = "shot" if options.get("kind", "shot") == "shot" else str(options.get("kind", "shot"))
 	var power := clampf(float(options.get("power", 0.7)), 0.0, 1.0)
 	var rival_goalkeeper: Variant = goalkeeper(opponent(team_index))
+	var stick := Vector2(options.get("dirx", 0.0), options.get("dirz", 0.0))
 	var side: float
-	if float(options.get("dirz", 0.0)) != 0.0 or float(options.get("dirx", 0.0)) != 0.0:
-		if absf(float(options.get("dirz", 0.0))) > 0.25:
-			side = signf(float(options["dirz"]))
-		elif rival_goalkeeper != null:
-			var lateral := float(rival_goalkeeper["z"]) - float(ball["z"]) * 0.2
-			side = -signf(lateral if lateral != 0.0 else 1.0)
-		else:
-			side = 1.0
+	if absf(stick.y) > 0.25:
+		side = signf(stick.y)
+	elif rival_goalkeeper != null:
+		var lateral: float = rival_goalkeeper.z - ball.z * (0.15 if stick.is_zero_approx() else 0.2)
+		side = -1.0 if lateral > 0.0 or lateral == 0.0 and not stick.is_zero_approx() else 1.0
 	else:
-		if rival_goalkeeper != null:
-			side = -1.0 if float(rival_goalkeeper["z"]) > float(ball["z"]) * 0.15 else 1.0
-		else:
-			side = -1.0 if float(ball["z"]) > 0.0 else 1.0
+		side = -1.0 if ball.z > 0.0 and stick.is_zero_approx() else 1.0
 	var aim_z := side * float(P["goalHalfW"]) * (0.5 + 0.32 * (float(player["a"]["finishing"]) * 0.6 + float(player["a"]["composure"]) * 0.4))
-	var aim_y := 0.25 if kind == "low" else float(P["goalH"]) * 0.75 if kind == "chip" else float(P["goalH"]) * 0.55 if kind == "placed" else float(P["goalH"]) * (0.25 + power * 0.42)
+	var low: bool = kind == "low" or (kind != "chip" and options.get("low", false))
+	var aim_y := 0.25 if low else float(P["goalH"]) * 0.75 if kind == "chip" else float(P["goalH"]) * 0.55 if kind == "placed" else float(P["goalH"]) * (0.25 + power * 0.42)
+	if not stick.is_zero_approx() and not options.get("set", false):
+		aim_z = clampf(stick.y, -1.0, 1.0) * float(P.goalHalfW) * 0.88
+		side = signf(stick.y)
 	if not options.get("assist", false) and options.get("manualAim") is Dictionary:
 		aim_z = clampf(float(options["manualAim"].get("z", aim_z)), -float(P["goalHalfW"]) - 1.0, float(P["goalHalfW"]) + 1.0)
 	var target_x := target_goal + goal_direction * 0.3
@@ -1240,42 +1375,48 @@ func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
 	var finishing: float = player["a"]["finishing"] * 0.7 + player["a"]["composure"] * 0.3
 	var body_angle := absf(_angle_difference(atan2(aim_z - ball["z"], target_x - ball["x"]), player["f"]))
 	var speed: float
+	var flight_time: float
 	if kind == "chip":
-		speed = clampf(9.0 + distance * 0.35, 10.0, 19.0)
+		flight_time = clampf(0.9 + distance / 30.0, 1.0, 1.6) * lerpf(1.15, 0.85, power)
+		speed = minf(19.0, distance / flight_time)
 	elif kind == "placed":
 		speed = 14.0 + power * 8.0
 	elif kind == "low":
 		speed = 15.0 + power * 10.0
+	elif kind == "power":
+		speed = 21.0 + power * 13.0
 	else:
 		speed = 15.0 + power * 14.0 * (0.8 + 0.2 * float(player["a"]["strength"]))
 	var error := ((1.0 - finishing) * 0.13 + 0.038 + pressure * 0.07 + clampf(body_angle - 0.7, 0.0, 2.0) * 0.05 + (0.035 if options.get("first", false) else 0.0) + (0.05 if float(ball["y"]) > 0.5 else 0.0) + distance * 0.0016 + (-0.01 if kind == "placed" else 0.0)) * execution
+	if not options.get("set", false):
+		error *= 0.31 if player.human != null else 0.48
 	var vertical_error := error * 1.05 + maxf(0.0, power - 0.8) * 0.38 * (1.2 - finishing)
-	var angle := atan2(aim_z - ball["z"], target_x - ball["x"]) + gaussian_value() * error
-	var flight_time: float
-	if kind == "chip":
-		flight_time = clampf(0.9 + distance / 30.0, 1.0, 1.6)
-		speed = distance / flight_time
-	else:
+	var manual: bool = not options.get("assist", true) and not stick.is_zero_approx() and not options.has("manualAim")
+	var angle := (stick.angle() if manual else atan2(aim_z - ball["z"], target_x - ball["x"])) + gaussian_value() * error
+	if kind != "chip":
 		flight_time = distance / speed
 	var target_y := aim_y + gaussian_value() * vertical_error * distance * 0.9
 	var top_spin := -2.0 if kind == "chip" else 0.0 if kind == "low" else 0.8 if kind == "placed" else 2.6 * power
 	var effective_gravity := GRAVITY + top_spin * speed / TRSPhysics.SPIN_REFERENCE_SPEED * (1.0 - 0.3 * minf(flight_time, 1.5))
 	var vertical_speed := (target_y - float(ball["y"])) / flight_time + effective_gravity * flight_time / 2.0
-	if kind == "low":
+	if low:
 		vertical_speed = minf(vertical_speed, 1.5)
+	elif kind in ["shot", "power"] and not options.get("set", false) and ball.y < 0.35:
+		vertical_speed = minf(vertical_speed, lerpf(1.9, 4.8, power))
 	ball["owner"] = null
+	gkHolding = null
 	ball["vx"] = cos(angle) * speed
 	ball["vz"] = sin(angle) * speed
 	ball["vy"] = vertical_speed
-	ball["spin"] = -side * goal_direction * (2.4 + float(player["a"]["dribbling"]) * 1.5) * (1.0 if random_value() < 0.5 else 0.6) if kind == "placed" else gaussian_value() * 0.6
+	ball["spin"] = -side * goal_direction * (2.4 + float(player["a"]["dribbling"]) * 1.5) * (1.0 if random_value() < 0.5 else 0.6) if kind == "placed" else side * goal_direction * 3.0 if kind == "flair" else gaussian_value() * 0.6
 	ball["topspin"] = top_spin
 	set_last(player)
 	var shot_xg := expected_goals(player, ball["x"], ball["z"])
 	ball["lastKick"] = {"by": player["id"], "team": team_index, "t": now, "kind": "shot", "shot": true, "xg": shot_xg}
 	player["touchCool"] = now + 0.35
 	player["lock"] = now + 0.32
-	var clip: String = "volley" if options.get("first", false) and float(ball["y"]) > 0.45 else "shot_first" if options.get("first", false) else "chip" if kind == "chip" else "shot_placed" if kind == "placed" else "shot_low" if kind == "low" else "shot_power"
-	player["act"] = {"clip": clip, "t0": now, "t1": now + 0.75, "p": {}}
+	var clip: String = "volley" if options.get("first", false) and float(ball["y"]) > 0.45 else "shot_first" if options.get("first", false) else "chip" if kind == "chip" else "shot_placed" if kind == "placed" else "shot_low" if low else "shot_power"
+	player["act"] = {"clip": clip, "t0": now, "t1": now + 0.75, "p": _strike_contact(player)}
 	stats[team_index]["shots"] += 1
 	player["st"]["shots"] += 1
 	stats[team_index]["xg"] += shot_xg
@@ -1288,14 +1429,23 @@ func shoot_ball(player: Dictionary, options: Dictionary) -> bool:
 		rival_goalkeeper["ai"]["planned"] = false
 	return true
 
+func _strike_contact(player: Dictionary) -> Dictionary:
+	var offset := Vector2(ball.x - player.x, ball.z - player.z)
+	var lateral := Vector2.from_angle(player.f).cross(offset)
+	var foot: String = player.data.get("foot", "R")
+	if absf(lateral) > 0.16:
+		foot = "R" if lateral > 0.0 else "L"
+	return {"foot": foot, "contact": offset}
+
 func gain_ball(player: Dictionary, how: String) -> void:
 	var previous_team: int = ball["lastTeam"]
 	var previous_player: Variant = ball["last"]
 	ball["owner"] = player
-	ball["spin"] = 0.0
-	ball["topspin"] = 0.0
+	_physics.first_touch(ball, player, time)
+	player.ai.gotT = time
 	set_last(player)
 	ball["inNet"] = false
+	fx_add("tackle" if how == "tackle" else "touch")
 	if intended != null:
 		var pass_intent: Dictionary = intended
 		if pass_intent["team"] == player["team"] and previous_player != null and previous_player["team"] == player["team"] and previous_player != player:
@@ -1309,7 +1459,7 @@ func gain_ball(player: Dictionary, how: String) -> void:
 			player["st"]["inter"] += 1
 		intended = null
 	if how == "receive" or how == "duel":
-		player["act"] = {"clip": "chest_control" if float(ball["y"]) > 0.6 else "receive", "t0": time, "t1": time + 0.45, "p": {}}
+		player["act"] = {"clip": "chest_control" if float(ball["y"]) > 0.6 else "receive", "t0": time, "t1": time + 0.45, "p": {"foot": "L" if player.touchFoot < 0 else "R"}}
 	if previous_team != player["team"] and previous_team >= 0:
 		event("turnover", {"team": player["team"], "pid": player["id"]})
 	if advantage != null and player["team"] != advantage["offTeam"] and time - float(advantage["t"]) < 2.0:
@@ -1333,6 +1483,9 @@ func in_own_box(player: Dictionary, x: float, z: float) -> bool:
 	return in_box(-float(teams[player["team"]]["dir"]), x, z)
 
 func contacts() -> void:
+	if gkHolding != null:
+		return
+	var carrier: Variant = ball.owner
 	var best: Variant = null
 	var best_distance := INF
 	var shot_live: bool = ball["lastKick"] != null and ball["lastKick"].get("shot", false) and time - float(ball["lastKick"]["t"]) < 2.2 and ball["lastTeam"] == ball["lastKick"]["team"]
@@ -1340,6 +1493,17 @@ func contacts() -> void:
 	for player: Dictionary in all_players():
 		if player["off"] or player["down"] > time or player["touchCool"] > time:
 			continue
+		if carrier != null and carrier.team == player.team:
+			continue
+		var offset := Vector2(ball.x - player.x, ball.z - player.z)
+		var keeper_reach: bool = player.gk and in_own_box(player, ball.x, ball.z) and ball.lastTeam != player.team
+		if not keeper_reach and offset.length_squared() > TRSPhysics.FOOT_REACH * TRSPhysics.FOOT_REACH:
+			continue
+		if carrier != null and not keeper_reach:
+			var exposed := Vector2(ball.x - carrier.x, ball.z - carrier.z).length()
+			var reach := 0.3 if carrier.get("shield", 0.0) > time else 0.46
+			if offset.length() > minf(reach, exposed - 0.08):
+				continue
 		var kick: Variant = ball["lastKick"]
 		if kick != null and not kick.get("shot", false) and player["id"] != kick["by"] and (pass_intent == null or pass_intent.get("to") != player) and time - float(kick["t"]) < _reaction_time(player) and not (Vector2(ball["x"] - player["x"], ball["z"] - player["z"]).length() < TRSPhysics.BODY_RADIUS + BALL_RADIUS and ball["y"] < 1.9):
 			continue
@@ -1348,18 +1512,51 @@ func contacts() -> void:
 		var action: Variant = player["act"]
 		if player["lock"] > time and not (action != null and action.get("clip") == "slide"):
 			continue
-		var foot_x: float = player["x"] + cos(player["f"]) * 0.28
-		var foot_z: float = player["z"] + sin(player["f"]) * 0.28
-		var distance := Vector2(ball["x"] - foot_x, ball["z"] - foot_z).length()
-		var reach: float = 0.62 + float(player["a"]["agility"]) * 0.25 + (0.55 if player["gk"] and in_own_box(player, ball["x"], ball["z"]) else 0.0)
+		var distance := (offset - Vector2.from_angle(player.f) * 0.23).length()
+		var reach: float = 0.55 + player.a.agility * 0.25 + (0.55 if keeper_reach else 0.0)
 		var pending: Variant = player["pending"]
 		var aerial_action: bool = pending != null and ["header", "shot", "pass", "cross", "volley", "bicycle"].has(pending.get("kind"))
-		var max_height: float = 2.35 if player["gk"] and in_own_box(player, ball["x"], ball["z"]) else 2.3 if aerial_action else 0.95
+		var max_height: float = 2.35 if keeper_reach else 2.3 if aerial_action else 0.95
 		if distance < reach and ball["y"] < max_height and distance < best_distance:
 			best_distance = distance
 			best = player
 	if best != null:
+		if carrier != null:
+			carrier.touchCool = time + 0.22
+			ball.owner = null
 		touch_ball(best)
+	elif carrier == null and ball.y < 1.65:
+		_deflect_loose_ball()
+
+func _deflect_loose_ball() -> void:
+	var velocity := Vector2(ball.vx, ball.vz)
+	if velocity.length_squared() < 4.0:
+		return
+	var radius := TRSPhysics.BODY_RADIUS + BALL_RADIUS
+	var contact: Dictionary
+	var normal := Vector2.ZERO
+	var nearest_distance := radius * radius
+	for player: Dictionary in all_players():
+		if player.off or player.gk or player.down > time or player.touchCool > time:
+			continue
+		var offset := Vector2(ball.x - player.x, ball.z - player.z)
+		var distance := offset.length_squared()
+		if distance < nearest_distance:
+			var relative := velocity - Vector2(player.vx, player.vz)
+			var axis := offset.normalized() if distance > 0.000001 else -relative.normalized()
+			if relative.dot(axis) < 0.0:
+				contact = player
+				normal = axis
+				nearest_distance = distance
+	if contact.is_empty():
+		return
+	var relative := velocity - Vector2(contact.vx, contact.vz)
+	var bounced := velocity - normal * relative.dot(normal) * 1.35
+	ball.vx = bounced.x
+	ball.vz = bounced.y
+	contact.touchCool = time + 0.12
+	intended = null
+	set_last(contact)
 
 func touch_ball(player: Dictionary) -> void:
 	var relative_velocity := Vector3(ball["vx"] - player["vx"], ball["vy"], ball["vz"] - player["vz"]).length()
@@ -1377,7 +1574,7 @@ func touch_ball(player: Dictionary) -> void:
 			header_ball(player, pending)
 			return
 		if kind == "shot":
-			shoot_ball(player, pending.merged({"first": true}, true))
+			shoot_ball(player, pending.merged({"first": true, "kind": pending.get("shotKind", "shot")}, true))
 			return
 		if ["pass", "through", "cross", "lob"].has(kind):
 			var pass_options := pending.duplicate(true)
@@ -1408,20 +1605,11 @@ func touch_ball(player: Dictionary) -> void:
 		player["touchCool"] = time + 0.3
 		fx_add("touch")
 		return
-	var rival_result: Variant = nearest(opponent(player["team"]), ball["x"], ball["z"])
-	if rival_result != null and rival_result["p"]["down"] <= time and rival_result["d"] < 0.9 and rival_result["p"]["lock"] <= time and not player["gk"]:
-		var rival: Dictionary = rival_result["p"]
-		var own_strength: float = player["a"]["strength"] * 0.5 + player["a"]["balance"] * 0.3 + player["a"]["ballControl"] * 0.2
-		var rival_strength: float = rival["a"]["strength"] * 0.5 + rival["a"]["balance"] * 0.3 + rival["a"]["tackling"] * 0.2
-		var geometry: float = clampf((Vector2(ball["x"] - player["x"], ball["z"] - player["z"]).length() - rival_result["d"]) * 1.2, -0.35, 0.35)
-		if absf(_angle_difference(atan2(ball["z"] - rival["z"], ball["x"] - rival["x"]), rival["f"])) > 1.6:
-			geometry -= 0.2
-		if random_value() < clampf(0.4 + geometry + (rival_strength - own_strength) * 0.6, 0.05, 0.9):
-			gain_ball(rival, "duel")
-			return
 	gain_ball(player, "receive" if relative_velocity > 6.0 else "touch")
 
 func header_ball(player: Dictionary, options: Dictionary) -> void:
+	if ball.frozen or ball.owner != null or ball.y > 2.3 or Vector2(ball.x - player.x, ball.z - player.z).length_squared() > TRSPhysics.FOOT_REACH * TRSPhysics.FOOT_REACH:
+		return
 	var team_index: int = player["team"]
 	var target_goal := goal_x(team_index)
 	var direction := signf(target_goal)
@@ -1639,7 +1827,7 @@ func give_card(player: Dictionary, initial_color: String) -> void:
 		ai.reshape(team_index)
 
 func tackle_player(player: Dictionary) -> bool:
-	if player["tackleCool"] > time or player["down"] > time or player["lock"] > time:
+	if gkHolding != null or player["tackleCool"] > time or player["down"] > time or player["lock"] > time:
 		return false
 	var distance := Vector2(ball["x"] - player["x"], ball["z"] - player["z"]).length()
 	var carrier: Variant = ball["owner"]
@@ -1648,7 +1836,8 @@ func tackle_player(player: Dictionary) -> bool:
 	player["lock"] = time + 0.32
 	stats[player["team"]]["tackles"] += 1
 	player["st"]["tackles"] += 1
-	if distance > 2.0:
+	var foot := Vector2(player.x, player.z) + Vector2.from_angle(player.f) * 0.46
+	if ball.y > 0.65 or foot.distance_to(Vector2(ball.x, ball.z)) > 0.77:
 		player["lock"] = time + 0.55
 		return true
 	if carrier == null or carrier["team"] == player["team"]:
@@ -1669,7 +1858,7 @@ func tackle_player(player: Dictionary) -> bool:
 	if roll < probability:
 		carrier["beaten"] = 0.0
 		stats[player["team"]]["tackleOk"] += 1
-		if random_value() < 0.55:
+		if distance <= TRSPhysics.FOOT_REACH and random_value() < 0.55:
 			gain_ball(player, "tackle")
 		else:
 			kick_loose(player, 4.5)
@@ -1713,39 +1902,7 @@ func slide_player(player: Dictionary) -> bool:
 	return true
 
 func resolve_slide_contacts() -> void:
-	var now := time
-	for player: Dictionary in all_players():
-		var slide_state: Variant = player.get("sliding")
-		if slide_state == null or slide_state["hit"]:
-			continue
-		var elapsed := now - float(slide_state["t0"])
-		if elapsed > 0.7:
-			player["sliding"] = null
-			continue
-		if elapsed < 0.08:
-			continue
-		var front_x: float = player["x"] + cos(player["f"]) * 0.7
-		var front_z: float = player["z"] + sin(player["f"]) * 0.7
-		var ball_distance := Vector2(ball["x"] - front_x, ball["z"] - front_z).length()
-		var carrier: Variant = ball["owner"] if ball["owner"] != null and ball["owner"]["team"] != player["team"] else null
-		var victim: Variant = carrier if carrier != null else nearest_opponent_within(player, 1.05)
-		if ball_distance < 0.95 and ball["y"] < 0.6:
-			slide_state["hit"] = true
-			if victim != null and Vector2(victim["x"] - front_x, victim["z"] - front_z).length() < 0.5 and random_value() < 0.25 + player["a"]["aggression"] * 0.2:
-				foul(player, victim, {"kind": "slide", "sev": 0.5 + player["a"]["aggression"] * 0.3})
-				return
-			stats[player["team"]]["tackleOk"] += 1
-			kick_loose(player, 6.0 + random_value() * 4.0, true)
-			if carrier != null:
-				carrier["lock"] = now + 0.5
-				carrier["act"] = {"clip": "fall_slide", "t0": now, "t1": now + 1.1, "p": {}}
-				carrier["down"] = now + 0.9
-			return
-		if victim != null and Vector2(victim["x"] - front_x, victim["z"] - front_z).length() < 0.55:
-			slide_state["hit"] = true
-			var from_behind := absf(_angle_difference(atan2(player["z"] - victim["z"], player["x"] - victim["x"]), victim["f"])) > 2.2
-			foul(player, victim, {"kind": "slide", "sev": 0.7 + (0.35 if from_behind else 0.0) + player["a"]["aggression"] * 0.25})
-			return
+	slide_contacts()
 
 func nearest_opponent_within(player: Dictionary, radius: float) -> Variant:
 	var nearest_player: Variant = null
@@ -1763,12 +1920,12 @@ func shield_player(player: Dictionary) -> void:
 	player["shield"] = time + 0.35
 
 func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, direction_z: float) -> bool:
-	if ball["owner"] != player or player["lock"] > time or float(player.get("skillCool", 0.0)) > time:
+	if gkHolding != null or not _can_strike(player, {}) or player["lock"] > time or float(player.get("skillCool", 0.0)) > time:
 		return false
 	var definitions: Dictionary = {
 		"cut": ["skill_direction", 0.45, 0.15],
-		"stepover": ["skill_stepover", 1.1, 0.35],
-		"bodyfeint": ["skill_short", 0.55, 0.2],
+		"stepover": ["skill_stepover", 0.60, 0.35],
+		"bodyfeint": ["skill_bodyFeint", 0.55, 0.2],
 		"turn": ["skill_turn", 0.75, 0.3],
 		"elastico": ["skill_elastico", 0.6, 0.55],
 		"nutmeg": ["skill_nutmeg", 0.6, 0.5],
@@ -1777,7 +1934,7 @@ func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, d
 		"drag": ["skill_drag", 0.5, 0.15],
 		"burst": ["skill_speed", 0.45, 0.25],
 		"short": ["skill_short", 0.45, 0.1],
-		"fakeshot": ["skill_flick", 0.6, 0.3],
+		"fakeshot": ["skill_shotFeint", 0.6, 0.3],
 	}
 	var definition: Array = definitions.get(skill_name, definitions["short"])
 	var duration := float(definition[1])
@@ -1789,13 +1946,16 @@ func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, d
 	var skill_score := float(player["a"]["dribbling"]) * 0.6 + float(player["a"]["ballControl"]) * 0.25 + float(player["a"]["agility"]) * 0.15
 	var success_chance := 0.55 + skill_score * 0.55 - float(definition[2]) * 0.6
 	if close_opponent:
-		success_chance -= float(opponent_player["a"]["marking"]) * 0.25
+		var defender_to_ball := Vector2(ball.x - opponent_player.x, ball.z - opponent_player.z).normalized()
+		var facing_ball := Vector2.from_angle(opponent_player.f).dot(defender_to_ball)
+		var extra_resistance := 0.0 if skill_name in ["nutmeg", "sombrero", "rainbow"] else 0.22 * maxf(0.0, facing_ball)
+		success_chance -= float(opponent_player["a"]["marking"]) * (0.25 + extra_resistance)
 	else:
 		success_chance += 0.25
 	var success := random_value() < clampf(success_chance, 0.08, 0.95)
 	var angle: float = float(player["f"]) if direction_x == 0.0 and direction_z == 0.0 else atan2(direction_z, direction_x)
 	match skill_name:
-		"cut", "drag", "turn", "burst", "short":
+		"cut", "drag", "turn", "burst", "short", "fakeshot":
 			var move_angle: float = angle
 			if skill_name == "drag":
 				move_angle = player["f"] + PI
@@ -1804,10 +1964,10 @@ func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, d
 				if turn_direction == 0.0:
 					turn_direction = 1.0
 				move_angle = player["f"] + PI * 0.85 * turn_direction
-			player["f"] = move_angle
 			var speed := maxf(float(player["sp"]), 5.0) + 1.6 if skill_name == "burst" else maxf(2.2, float(player["sp"]) * 0.6)
-			player["vx"] = cos(move_angle) * speed
-			player["vz"] = sin(move_angle) * speed
+			if skill_name == "fakeshot" and direction_x == 0.0 and direction_z == 0.0:
+				speed = 0.0
+			player.act.p.drive = Vector2.from_angle(move_angle) * speed
 		"nutmeg", "sombrero", "rainbow":
 			var speed := 7.0 if skill_name == "nutmeg" else 6.0
 			ball["owner"] = null
@@ -1843,11 +2003,9 @@ func dribble_skill(player: Dictionary, skill_name: String, direction_x: float, d
 	return true
 
 func gk_distribute(player: Dictionary, options: Dictionary) -> bool:
-	if ball["owner"] != player:
+	if not _can_strike(player, options):
 		return false
-	gkHolding = null
 	if options.get("kind") == "throw":
-		ball["y"] = 1.6
 		var throw_options: Dictionary = options.duplicate()
 		throw_options["kind"] = "ground"
 		throw_options["throwIn"] = false
@@ -1866,7 +2024,7 @@ func plan_save(goalkeeper_player: Dictionary, successful: bool, delay: float, ta
 		"ok": successful,
 		"t": time + delay,
 		"dz": target_offset,
-		"k": ball["lastKick"],
+		"k": ball["lastKick"], "done": false,
 		"catch": successful and random_value() < 0.35
 	}
 
@@ -1921,9 +2079,16 @@ func begin_restart(restart_info: Dictionary) -> void:
 		ai.set_piece(restart_info)
 	if restart_info["type"] == "penalty":
 		event("penalty", {"team": restart_info["team"]})
+	_control_restart_taker(restart_info)
+
+func _control_restart_taker(restart_info: Dictionary) -> void:
+	var taker: Variant = restart_info.get("taker")
+	if taker == null or taker.human != null:
+		return
 	for controller: Dictionary in humans:
-		if controller["ti"] == restart_info["team"] and restart_info["taker"] != null and (restart_info["taker"]["human"] == null or restart_info["taker"]["human"] == controller["id"]):
-			controlled(controller, restart_info["taker"])
+		if controller.ti == restart_info.team:
+			controlled(controller, taker)
+			return
 
 func assign_taker(restart_info: Dictionary) -> void:
 	var team_index: int = restart_info["team"]
@@ -2011,16 +2176,26 @@ func take_restart(options: Dictionary) -> bool:
 		return false
 	var restart_info: Dictionary = restart
 	var taker: Dictionary = restart_info["taker"]
+	if restart_info.type == "throw" and not kickIn and not restart_info.has("throwRelease"):
+		restart_info.throwRelease = time + 0.36
+		restart_info.throwOptions = options.duplicate()
+		taker.act = {"clip": "throw_in", "t0": time, "t1": time + 0.72, "p": {}}
+		return true
+	if time < float(restart_info.get("throwRelease", time)):
+		return false
 	ball["frozen"] = false
 	phase = "play"
-	restart = null
 	for player: Dictionary in all_players():
 		player["ai"]["setTarget"] = null
 		player["ai"]["face"] = null
+		if restart_info.get("returning", false):
+			player.ai.speed = "jog"
+			player.ai.thought = false
 	if restart_info["type"] == "penalty":
 		ball["x"] = restart_info["x"]
 		ball["z"] = 0.0
 		ball["y"] = BALL_RADIUS
+		restart = null
 		penalty_kick(taker, options)
 		return true
 	var succeeded: bool
@@ -2033,7 +2208,9 @@ func take_restart(options: Dictionary) -> bool:
 		throw_options["throwIn"] = true
 		throw_options["long"] = options.get("long", false)
 		throw_options["set"] = "throw"
+		var gesture: Dictionary = taker.act
 		succeeded = pass_ball(taker, throw_options)
+		taker.act = gesture
 	else:
 		ball["owner"] = null
 		var set_piece: String = "corner" if restart_info["type"] == "corner" else "goalkick" if restart_info["type"] == "goalkick" else restart_info["type"]
@@ -2053,6 +2230,7 @@ func take_restart(options: Dictionary) -> bool:
 			var pass_options: Dictionary = options.duplicate()
 			pass_options["set"] = set_piece
 			succeeded = pass_ball(taker, pass_options)
+	restart = null
 	var current_period: Variant = period()
 	if restart_info["type"] == "kickoff" and current_period != null and clock <= current_period["start"] + 0.1:
 		fx_add("whistle")
@@ -2215,6 +2393,9 @@ func kickoff_after_goal() -> void:
 		return
 	var goal: Variant = lastGoal
 	waitReplay = false
+	skip_goal = false
+	if ai != null:
+		ai.cel = null
 	var end_goals := int(mode.get("endGoals", 0))
 	if end_goals > 0 and maxi(score[0], score[1]) >= end_goals:
 		finish("goals")

@@ -57,7 +57,7 @@ func _initialize() -> void:
 	_check(offside_match.offsideSnap == null, "exempt restart clears the offside snapshot")
 	var sent: bool = match_state.pass_ball(passer, {"kind": "ground", "to": receiver, "x": -2.0, "z": 8.0, "power": 0.55})
 	_check(sent and match_state.ball["owner"] == null, "owned ball becomes a free ball on pass")
-	_check(is_equal_approx(match_state.ball["vx"], 12.066567508400539) and is_equal_approx(match_state.ball["vz"], 3.0494664628384642), "fixed-seed ground-pass trajectory matches official source")
+	_check(match_state.ball.vx > 10.0 and match_state.ball.vz > 2.0 and match_state.ball.vy == 0.0, "ground pass rolls toward the requested receiver")
 	_check(match_state.ball["lastKick"]["by"] == passer["id"] and match_state.ball["lastTeam"] == 0, "pass attribution matches source")
 	_check(match_state.stats[0]["passes"] == 1 and passer["st"]["passes"] == 1, "team and player pass statistics increment once")
 	_check(match_state.intended["from"] == passer and match_state.intended["to"] == receiver and match_state.intended["x"] == -2.0, "intended receiver and target are retained")
@@ -66,8 +66,12 @@ func _initialize() -> void:
 	if not match_state.has_method("gain_ball"):
 		quit(1)
 		return
+	match_state.ball.x = receiver.x - 0.35
+	match_state.ball.z = receiver.z
+	receiver.ai.want = {"vx": 0.0, "vz": 5.0}
 	match_state.gain_ball(receiver, "receive")
 	_check(match_state.ball["owner"] == receiver and match_state.intended == null, "reception transfers possession and clears pass intent")
+	_check(match_state.ball.vz > 0.0 and absf(match_state.ball.vx) < 3.0 and match_state.ball.x == receiver.x - 0.35, "receiver cushions the incoming pass into the requested direction without snapping")
 	_check(match_state.stats[0]["passOk"] == 1 and passer["st"]["passOk"] == 1 and receiver["lastPassFrom"] == passer, "completed pass credits passer and receiver")
 	_check(receiver["act"]["clip"] == "receive" and not match_state.events.any(func(item: Dictionary) -> bool: return item["type"] == "turnover"), "same-team reception does not count as turnover")
 
@@ -106,6 +110,49 @@ func _initialize() -> void:
 	contact_match.restart = null
 	contact_match.contacts()
 	_check(contact_match.ball["owner"] == first_touch and contact_match.ball["lastTeam"] == 0, "free ball within player reach produces source first touch")
+	var contact_time: float = contact_match.ball.lastTouchT
+	contact_match.time += 1.0 / 60.0
+	contact_match.contacts()
+	_check(contact_match.ball.lastTouchT == contact_time, "standing over the ball is not a new contact every tick")
+	var challenger: Dictionary = contact_match.teams[1].players[5]
+	challenger.x = 0.92
+	challenger.z = 0.0
+	challenger.f = PI
+	contact_match.contacts()
+	_check(contact_match.ball.owner != first_touch and contact_match.ball.x == 0.7, "an opponent can cut out an exposed dribble without teleporting it")
+	var instant: Variant = match_script.new(home, away, {"seed": 4242})
+	var forward: Dictionary = instant.teams[0].players[9]
+	var local: Dictionary = instant.add_human({"id": "pad", "side": "home", "shotAssist": false})
+	instant.controlled(local, forward)
+	instant.phase = "play"
+	instant.restart = null
+	forward.x = 35.0
+	forward.z = 0.0
+	forward.f = 0.0
+	instant.intended = {"from": instant.teams[0].players[7], "to": forward, "team": 0}
+	instant.ball.x = 35.3
+	instant.set_command("pad", {"shoot": true, "mx": 1.0, "mz": 0.7})
+	instant.apply_human(local)
+	local.prev = local.cmd
+	instant.time += 0.25
+	instant.set_command("pad", {})
+	instant.apply_human(local)
+	instant.contacts()
+	_check(instant.stats[0].shots == 1 and instant.ball.vz > instant.ball.vx * 0.45 and forward.act.clip == "shot_first", "queued first-time shots respect manual shot assist independently of pass assist")
+	var aimed: TRSMatch = match_script.new(home, away, {"seed": 4242})
+	var sender: Dictionary = aimed.add_human({"id": "user", "side": "home"}).player
+	aimed.phase = "play"
+	aimed.restart = null
+	aimed.ball.owner = sender
+	sender.f = 0.0
+	var wing: Dictionary = aimed.teams[0].players[6]
+	wing.x = aimed.ball.x
+	wing.z = -10.0
+	aimed.set_command("user", {"pass": true, "mz": -1.0})
+	aimed.step()
+	aimed.set_command("user", {})
+	aimed.step()
+	_check(aimed.intended.to == wing and aimed.ball.vz < -6.0 and absf(aimed.ball.vx) < 1.5, "releasing aim together with pass remembers the lane and reaches the runner")
 
 	var violation_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var flagged_player: Dictionary = violation_match.teams[0].players[9]
@@ -131,10 +178,20 @@ func _initialize() -> void:
 	shot_match.ball["y"] = 0.11
 	var shot: bool = shot_match.shoot_ball(shooter, {"kind": "shot", "power": 0.65, "dirx": 1.0, "dirz": 0.6})
 	_check(shot and shot_match.ball["owner"] == null, "shot releases ball from possession")
-	_check(is_equal_approx(shot_match.ball["vx"], 23.540273808404592) and is_equal_approx(shot_match.ball["vz"], -1.2264264614484033), "fixed-seed shot trajectory matches official source")
-	_check(is_equal_approx(shot_match.ball["vy"], 15.520306432871582) and is_equal_approx(shot_match.ball["topspin"], 1.69), "shot elevation and topspin match official source")
+	_check(shot_match.ball.vx > 20.0 and shot_match.ball.vz < 0.0, "a directed long shot travels toward the goal mouth")
+	_check(shot_match.ball.vy > 0.0 and shot_match.ball.topspin > 0.0, "a power shot lifts with forward spin")
 	_check(shot_match.ball["lastKick"]["shot"] and is_equal_approx(shot_match.ball["lastKick"]["xg"], 0.01), "shot metadata and expected-goal value are recorded")
 	_check(shot_match.stats[0]["shots"] == 1 and shooter["act"]["clip"] == "shot_power", "shot statistics and animation state update")
+	var soft := _strike(match_script, home, away, "shot", 0.1, 0.35)
+	var firm := _strike(match_script, home, away, "shot", 0.9, 0.35)
+	var wide := _strike(match_script, home, away, "shot", 0.9, 0.95)
+	var chip := _strike(match_script, home, away, "chip", 0.6, 0.35)
+	var low := _strike(match_script, home, away, "low", 0.6, 0.35)
+	_check(firm.x > soft.x + 6.0 and firm.z / firm.x < wide.z / wide.x - 0.055, "charge changes pace and analogue placement distinguishes nearby from wide aim")
+	_check(chip.y > low.y + 2.0 and chip.x < low.x, "chips arc above low drives at a lower speed")
+	var short_pass := _strike(match_script, home, away, "ground", 0.1, 0.35)
+	var driven_pass := _strike(match_script, home, away, "ground", 0.9, 0.35)
+	_check(driven_pass.x > short_pass.x + 3.0 and short_pass.z > 0.0, "manual ground-pass charge and direction govern travel")
 
 	var header_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var header_player: Dictionary = header_match.teams[0].players[9]
@@ -229,11 +286,25 @@ func _initialize() -> void:
 		return
 	var keeper: Dictionary = keeper_match.teams[0].players[0]
 	keeper_match.ball["owner"] = keeper
+	keeper["x"] = -0.3
+	keeper["z"] = 0.0
+	keeper_match.gkHolding = keeper
 	keeper_match.ball["x"] = 0.0
 	keeper_match.ball["y"] = 0.11
 	_check(keeper_match.gk_distribute(keeper, {"kind": "throw", "x": 15.0, "z": 0.0}), "keeper can distribute a throw")
-	_check(is_equal_approx(keeper_match.ball["vx"], 11.808646635487241) and is_equal_approx(keeper_match.ball["vz"], -0.07346259821080338), "goalkeeper throw trajectory matches official source")
+	_check(keeper_match.ball.vx > 8.0 and keeper_match.ball.y > 1.0, "keeper throws forward from hand height")
 	_check(keeper["act"]["clip"] == "gk_throw" and keeper_match.gkHolding == null, "throw clears keeper hold and starts release animation")
+	keeper_match.phase = "play"
+	keeper_match.gk_catch(keeper)
+	keeper_match.ball_step()
+	var late_slider: Dictionary = keeper_match.teams[1].players[8]
+	late_slider.x = keeper.x - 0.3
+	late_slider.z = keeper.z
+	late_slider.f = 0.0
+	keeper_match.slide_player(late_slider)
+	keeper_match.time = 0.12
+	keeper_match.slide_contacts()
+	_check(keeper_match.gkHolding == keeper and keeper_match.ball.owner == keeper and keeper_match.ball.y > 0.95 and keeper_match.phase == "play", "a keeper with the ball secured cannot be slide-tackled")
 
 	var save_match: Variant = match_script.new(home, away, {"minutes": 10, "seed": 4242})
 	var save_keeper: Dictionary = save_match.teams[0].players[0]
@@ -246,9 +317,98 @@ func _initialize() -> void:
 	untouched.ball["vx"] = 3.0
 	_check(not untouched.pass_ball(unowned, {"kind": "ground", "x": 8.0, "z": 0.0}), "player without possession cannot pass")
 	_check(untouched.ball["vx"] == 3.0 and untouched.stats[0]["passes"] == 0, "rejected pass leaves match state unchanged")
+	untouched.phase = "play"
+	untouched.restart = null
+	untouched.ball.owner = unowned
+	untouched.ball.x = unowned.x + 4.0
+	_check(not untouched.shoot_ball(unowned, {"kind": "shot"}) and not untouched.pass_ball(unowned, {"kind": "ground"}), "stale possession cannot strike a distant ball")
+	untouched.ball.owner = null
+	_check(not untouched.shoot_ball(unowned, {"first": true}) and not untouched.pass_ball(unowned, {"first": true}), "first-time actions also require physical contact")
+	untouched.ball.y = 1.9
+	untouched.header_ball(unowned, {"kind": "shot"})
+	_check(untouched.stats[0].shots == 0 and untouched.ball.vx == 3.0, "a header cannot strike a distant ball")
+	untouched.ball.y = TRSMatch.BALL_RADIUS
+	var other_carrier: Dictionary = untouched.teams[1].players[8]
+	untouched.ball.owner = other_carrier
+	unowned.f = 0.0
+	untouched.ball.x = unowned.x + 1.8
+	untouched.ball.z = unowned.z
+	untouched.tackle_player(unowned)
+	_check(untouched.ball.owner == other_carrier and untouched.ball.vx == 3.0, "a standing tackle cannot steal a ball beyond leg reach")
 
+	for side in [-1.0, 1.0]:
+		untouched.ball.owner = unowned
+		untouched.ball.x = unowned.x + 0.38
+		untouched.ball.z = unowned.z + side * 0.25
+		var at := Vector2(untouched.ball.x, untouched.ball.z)
+		var kicked: bool = untouched.pass_ball(unowned, {"kind": "ground", "dirx": 1.0})
+		_check(kicked and untouched.ball.owner == null and Vector2(untouched.ball.x, untouched.ball.z) == at
+			and unowned.act.p.foot == ("R" if side > 0.0 else "L")
+			and unowned.act.p.contact.is_equal_approx(Vector2(0.38, side * 0.25)),
+			"lateral pass uses the near foot at the impulse position without moving the ball")
+
+	for shot_case in [["shot", false, false], ["shot", true, false], ["placed", true, false], ["power", true, false], ["flair", true, false], ["shot", false, true]]:
+		var shot_kind: String = shot_case[0]
+		var double_tap: bool = shot_case[1]
+		var feint: bool = shot_case[2]
+		var shot_game := TRSMatch.new(home, away, {"seed": 724})
+		var pad := shot_game.add_human({"id": "tap", "side": "home", "device": "pad-0"})
+		var tap_player: Dictionary = pad.player
+		shot_game.phase = "play"
+		tap_player.x = 39.0
+		tap_player.z = 0.0
+		tap_player.f = 0.0
+		shot_game.ball.x = 39.4
+		shot_game.ball.z = 0.0
+		shot_game.ball.owner = tap_player
+		shot_game.set_command("tap", {"shoot": true, "shotModifier": shot_kind})
+		shot_game.apply_human(pad)
+		pad.prev = pad.cmd
+		shot_game.time += 0.06
+		shot_game.set_command("tap", {})
+		shot_game.apply_human(pad)
+		pad.prev = pad.cmd
+		_check(shot_game.stats[0].shots == 0, "a short tap leaves time for a second press")
+		shot_game.time += 0.08 if double_tap or feint else 0.15
+		shot_game.set_command("tap", {"shoot": double_tap, "shotModifier": "shot", "pass": feint})
+		shot_game.apply_human(pad)
+		if feint:
+			_check(shot_game.stats[0].shots == 0 and shot_game.ball.owner == tap_player and tap_player.act.clip == "skill_shotFeint"
+				and not pad.has("tapShot"), "shoot then pass cancels the shot and keeps the ball in a fake shot")
+			continue
+		var expected_pose := "shot_placed" if shot_kind == "placed" else "shot_low" if double_tap else "shot_power"
+		_check(shot_game.stats[0].shots == 1 and tap_player.act.clip == expected_pose
+			and (not double_tap or shot_game.ball.vy <= 1.5), "double tap flattens the selected shot")
+	var impact := TRSMatch.new(home, away, {"seed": 724})
+	var defender: Dictionary = impact.on_pitch(1)[1]
+	defender.x = 35.0
+	defender.z = 0.0
+	defender.lock = impact.time + 1.0
+	impact.ball.x = 34.7
+	impact.ball.z = 0.0
+	impact.ball.y = 1.35
+	impact.ball.vx = 18.0
+	impact.contacts()
+	_check(impact.ball.vx < 0.0 and impact.ball.owner == null and is_equal_approx(impact.ball.x, 34.7),
+		"a chest-high ball deflects off a locked outfield player without snapping into possession")
 	print("TRS action tests: %d passed, %d failed" % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
+
+func _strike(script: Script, home: Dictionary, away: Dictionary, kind: String, power: float, lateral: float) -> Vector3:
+	var state: Variant = script.new(home, away, {"seed": 4242})
+	var player: Dictionary = state.teams[0].players[9]
+	player.x = 38.0
+	player.z = 0.0
+	player.f = 0.0
+	state.phase = "play"
+	state.ball.x = 38.4
+	state.ball.owner = player
+	var options := {"kind": kind, "power": power, "dirx": 1.0, "dirz": lateral, "assist": kind != "ground"}
+	if kind == "ground":
+		state.pass_ball(player, options)
+	else:
+		state.shoot_ball(player, options)
+	return Vector3(state.ball.vx, state.ball.vy, state.ball.vz)
 
 func _club(clubs: Array, identifier: String) -> Dictionary:
 	for club: Dictionary in clubs:

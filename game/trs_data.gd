@@ -247,9 +247,12 @@ func _default_appearance(index: int) -> Dictionary:
 	var boot_colors: Array[String] = ["#14202b", "#f4f4f4", "#ff5a36", "#22c3ff", "#ffd23f"]
 	return {
 		"skin": SKINS[index % 5], "hairColor": hair_colors[index % 4], "beardColor": hair_colors[index % 4],
-		"eyeColor": "#245486", "mouthColor": "#9a5048", "hairStyle": hair_styles[index % 8],
-		"beardStyle": beard_styles[index % 6], "headShape": "round", "bodyShape": "normal", "expression": "auto",
-		"height": 1.0, "headSize": 1.12, "headWidth": 1.0, "jaw": 1.0, "chin": 1.0, "nose": 1.0,
+		"eyeColor": ["#533928", "#402d22", "#87522b", "#245486", "#635f38"][index % 5],
+		"mouthColor": "#9a5048", "hairStyle": hair_styles[index % 8],
+		"beardStyle": beard_styles[index % 6], "headShape": ["round", "square", "long", "oval", "heart", "wide"][index / 3 % 6],
+		"bodyShape": ["normal", "slim", "normal", "strong"][index / 5 % 4], "expression": "auto",
+		"height": 1.0, "headSize": 1.12, "headWidth": 1.0, "jaw": 0.9 + index % 7 * 0.04,
+		"chin": 0.86 + index % 4 * 0.09, "nose": 0.82 + index % 5 * 0.09,
 		"ears": 1.0, "eyeSize": 1.0, "brows": 1.0, "hairVolume": 1.0, "bodyWidth": 1.0,
 		"shoulders": 1.0, "torso": 1.0, "belly": 0.0, "armLength": 1.0, "forearm": 1.0,
 		"hands": 1.0, "legLength": 1.0, "legThick": 1.0, "feet": 1.0, "headband": "",

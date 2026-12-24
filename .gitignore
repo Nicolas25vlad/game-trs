@@ -1,2 +1,13 @@
 .godot/
 *.translation
+
+# superlite: dependency, build and cache folders
+.superlite/
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# superlite: dependency, build and cache folders
+.unlazy/
+.mcp/
