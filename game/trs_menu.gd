@@ -118,8 +118,13 @@ func _ready() -> void:
 	_now_playing.add_theme_constant_override("shadow_offset_x", 2)
 	_now_playing.add_theme_constant_override("shadow_offset_y", 2)
 	add_child(_now_playing)
-	_now_playing.position = Vector2(24, 10)
-	_now_playing.custom_minimum_size.x = 230
+	_now_playing.hide()
+	_now_playing.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_now_playing.offset_left = -324
+	_now_playing.offset_right = -24
+	_now_playing.offset_top = 10
+	_now_playing.offset_bottom = 30
+	_now_playing.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_now_playing.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	if _intro_shown:
 		_finish_intro()
@@ -163,7 +168,6 @@ func _finish_intro() -> void:
 	current_screen = &"cover"
 	_cover.show()
 	_cover_play.grab_focus()
-	_play_menu_track()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel"):
@@ -277,10 +281,13 @@ func _play_menu_track() -> void:
 func _set_menu_music(enabled: bool) -> void:
 	_music_prefs.set_value("music", "enabled", enabled)
 	_music_prefs.save(MUSIC_CONFIG)
+	_music.stream_paused = not enabled
 	if enabled:
-		_play_menu_track()
+		if _music.playing:
+			_now_playing.show()
+		else:
+			_play_menu_track()
 	else:
-		_music.stop()
 		_now_playing.hide()
 
 func _set_menu_volume(volume: float) -> void:
@@ -754,6 +761,7 @@ func _open_home() -> void:
 	_cover.hide()
 	_home.show()
 	current_screen = &"home"
+	_play_menu_track()
 	_home_buttons[0].grab_focus()
 
 func _advance_pose() -> void:

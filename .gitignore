@@ -1,6 +1,10 @@
 .godot/
 *.translation
 
+# Local menu music is user-supplied and must not be published.
+assets/audio/music/*
+!assets/audio/music/.gitkeep
+
 # superlite: dependency, build and cache folders
 .superlite/
 .DS_Store

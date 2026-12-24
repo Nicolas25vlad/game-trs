@@ -68,6 +68,7 @@ var _preview_viewport: SubViewport
 var _preview_view: TRSMatchView
 var _delete_dialog: ConfirmationDialog
 var _pending_delete_id := ""
+var _back_button: Button
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -92,6 +93,7 @@ func _ready() -> void:
 	_team_layout_panels[1].custom_minimum_size.y = _browser.get_combined_minimum_size().y
 	_team_layout_panels[2].custom_minimum_size.y = _team_panels["B"].get_combined_minimum_size().y
 	_create_preview()
+	visibility_changed.connect(_on_visibility_changed)
 	hide()
 
 func refresh_catalog() -> void:
@@ -121,11 +123,12 @@ func _process(delta: float) -> void:
 	if visible and _preview_view != null:
 		_preview_view.rotate_player_preview(delta * 0.35)
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not visible or not event is InputEventKey:
-		return
-	var key_event := event as InputEventKey
-	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_ESCAPE:
+func _on_visibility_changed() -> void:
+	if visible and _back_button != null:
+		_back_button.grab_focus()
+
+func _unhandled_input(event: InputEvent) -> void:
+	if visible and event.is_action_pressed("ui_cancel"):
 		return_requested.emit()
 		get_viewport().set_input_as_handled()
 
@@ -138,6 +141,7 @@ func _build_screen() -> void:
 	add_child(background)
 	var scroll := ScrollContainer.new()
 	scroll.name = "GerminareScroll"
+	scroll.follow_focus = true
 	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	add_child(scroll)
@@ -201,9 +205,9 @@ func _build_header(parent: VBoxContainer) -> void:
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
 	row.add_child(actions)
-	var back := _button("← VOLTAR", false)
-	back.pressed.connect(func() -> void: return_requested.emit())
-	actions.add_child(back)
+	_back_button = _button("← VOLTAR", false)
+	_back_button.pressed.connect(func() -> void: return_requested.emit())
+	actions.add_child(_back_button)
 	var random := _button("🎲 SORTEAR", false)
 	random.pressed.connect(_random_squads)
 	actions.add_child(random)
@@ -367,6 +371,7 @@ func _make_browser() -> PanelContainer:
 	content.add_child(_browser_target)
 	var scroll := ScrollContainer.new()
 	scroll.name = "GerminarePlayerScroll"
+	scroll.follow_focus = true
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(scroll)
@@ -1159,6 +1164,18 @@ func _initials(name: String) -> String:
 	return result if not result.is_empty() else "TM"
 
 func _clear_children(node: Node) -> void:
+	var focused := get_viewport().gui_get_focus_owner()
+	if visible and focused != null and node.is_ancestor_of(focused):
+		_focus_browser.call_deferred()
 	for child: Node in node.get_children():
 		node.remove_child(child)
 		child.queue_free()
+
+func _focus_browser() -> void:
+	if not visible:
+		return
+	for child: Node in _browser_grid.get_children():
+		if child is Button and not child.disabled:
+			child.grab_focus()
+			return
+	_search.grab_focus()

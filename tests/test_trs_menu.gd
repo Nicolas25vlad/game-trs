@@ -303,6 +303,31 @@ func _run() -> void:
 	var germ_view := germ_menu.find_child("GerminareSquadSelection", true, false) as TRSGerminareView
 	_check(germ_view != null and germ_view.find_child("GerminareBrowser", true, false) != null, "Germinare screen includes both squad panels and the player browser")
 	if germ_view != null:
+		var initial_focus := root.gui_get_focus_owner()
+		_check(initial_focus == germ_view.get("_back_button"), "opening Germinare gives the controller a visible focus")
+		var right := InputEventJoypadButton.new()
+		right.button_index = JOY_BUTTON_DPAD_RIGHT
+		right.pressed = true
+		Input.parse_input_event(right)
+		await process_frame
+		right = InputEventJoypadButton.new()
+		right.button_index = JOY_BUTTON_DPAD_RIGHT
+		right.pressed = false
+		Input.parse_input_event(right)
+		_check(root.gui_get_focus_owner() != null and root.gui_get_focus_owner() != initial_focus, "controller direction moves focus in Germinare")
+		var cancel := InputEventJoypadButton.new()
+		cancel.button_index = JOY_BUTTON_B
+		cancel.pressed = true
+		Input.parse_input_event(cancel)
+		await process_frame
+		_check(germ_menu.current_screen == &"home", "controller cancel returns from Germinare")
+		cancel = InputEventJoypadButton.new()
+		cancel.button_index = JOY_BUTTON_B
+		cancel.pressed = false
+		Input.parse_input_event(cancel)
+		germ_button.pressed.emit()
+		await process_frame
+		_check(root.gui_get_focus_owner() == germ_view.get("_back_button"), "reopening Germinare restores controller focus")
 		germ_view.call("_random_squads")
 		var germ_squads: Dictionary = germ_view.get("_squads")
 		var germ_model := TRSGerminare.new()
