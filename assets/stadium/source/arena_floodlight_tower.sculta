@@ -1,0 +1,30 @@
+units("m")
+
+def sx(i, t) = (2 * (i % 2) - 1) * (3.35 - 1.85 * t)
+def sy(i, t) = (2 * floor(i / 2) - 1) * (3.35 - 1.85 * t)
+def zf(i) = 31 * i / 7
+
+# Four tapered corner columns, perimeter rails and X-bracing across seven bays.
+_columns = [tube([(sx(i, 0), sy(i, 0), 0.14), (sx(i, 1), sy(i, 1), 31)], r=0.14) for i in range(4)]
+_rail0 = [tube([(sx(0, j / 7), sy(0, j / 7), zf(j)), (sx(1, j / 7), sy(1, j / 7), zf(j))], r=0.09) for j in range(8)]
+_rail1 = [tube([(sx(2, j / 7), sy(2, j / 7), zf(j)), (sx(3, j / 7), sy(3, j / 7), zf(j))], r=0.09) for j in range(8)]
+_rail2 = [tube([(sx(0, j / 7), sy(0, j / 7), zf(j)), (sx(2, j / 7), sy(2, j / 7), zf(j))], r=0.09) for j in range(8)]
+_rail3 = [tube([(sx(1, j / 7), sy(1, j / 7), zf(j)), (sx(3, j / 7), sy(3, j / 7), zf(j))], r=0.09) for j in range(8)]
+_fb0 = [tube([(sx(0, j / 7), sy(0, j / 7), zf(j)), (sx(1, (j + 1) / 7), sy(1, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_fb1 = [tube([(sx(1, j / 7), sy(1, j / 7), zf(j)), (sx(0, (j + 1) / 7), sy(0, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_fb2 = [tube([(sx(2, j / 7), sy(2, j / 7), zf(j)), (sx(3, (j + 1) / 7), sy(3, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_fb3 = [tube([(sx(3, j / 7), sy(3, j / 7), zf(j)), (sx(2, (j + 1) / 7), sy(2, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_sb0 = [tube([(sx(0, j / 7), sy(0, j / 7), zf(j)), (sx(2, (j + 1) / 7), sy(2, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_sb1 = [tube([(sx(1, j / 7), sy(1, j / 7), zf(j)), (sx(3, (j + 1) / 7), sy(3, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_sb2 = [tube([(sx(2, j / 7), sy(2, j / 7), zf(j)), (sx(0, (j + 1) / 7), sy(0, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_sb3 = [tube([(sx(3, j / 7), sy(3, j / 7), zf(j)), (sx(1, (j + 1) / 7), sy(1, (j + 1) / 7), zf(j + 1))], r=0.065) for j in range(7)]
+_supports = [tube([(-1.5, -1.5, 31), (-1.5, -0.16, 31.74)], r=0.09), tube([(-1.5, 1.5, 31), (-1.5, 0.16, 31.74)], r=0.09), tube([(1.5, -1.5, 31), (1.5, -0.16, 31.74)], r=0.09), tube([(1.5, 1.5, 31), (1.5, 0.16, 31.74)], r=0.09)]
+
+structure = union(_columns) | add(union(_rail0)) | add(union(_rail1)) | add(union(_rail2)) | add(union(_rail3)) | add(union(_fb0)) | add(union(_fb1)) | add(union(_fb2)) | add(union(_fb3)) | add(union(_sb0)) | add(union(_sb1)) | add(union(_sb2)) | add(union(_sb3)) | add(union(_supports))
+  | mat("Mast_Powdercoat", color=(0.20, 0.29, 0.37), metallic=0.72, roughness=0.38)
+
+# High crossbar, rear service walkway and eight rectangular floodlight housings.
+_lamp_frame = [box(7.0, 0.32, 0.32, at=(0, 0, 31.9)), box(6.2, 3.4, 0.16, at=(0, 0, 31.15))]
+_lamp_posts = [box(0.13, 3.4, 1.0, at=(-3.0, 0, 31.54)), box(0.13, 3.4, 1.0, at=(3.0, 0, 31.54))]
+_floodlights = [box(0.56, 0.24, 0.48, at=(-3 + 6 * i / 7, -0.2, 32.25)) for i in range(8)]
+lamps = union(_lamp_frame) | add(union(_lamp_posts)) | add(union(_floodlights)) | mat("Floodlight_Warm", color=(0.96, 0.76, 0.38), metallic=0.22, roughness=0.3, emissive=(1.0, 0.74, 0.35), emissive_strength=1.1)

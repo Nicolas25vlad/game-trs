@@ -1,0 +1,16 @@
+Gameplay motion data
+
+Quaternius — Universal Animation Library (Standard), CC0 1.0 Universal.
+https://quaternius.com/packs/universalanimationlibrary.html
+https://creativecommons.org/publicdomain/zero/1.0/
+TRS uses derived upper-body poses from Idle, Walk, Jog_Fwd and Sprint.
+
+Anderson Rohr — Free mocap pack 05: Soccer.
+https://andersonrohr.gumroad.com/l/mocap_pack5
+The author permits personal and commercial use and does not require attribution.
+The pack may not be redistributed, resold or repackaged as a standalone product.
+TRS incorporates adapted excerpts from Side Foot Kick, Power Kick and Dribble 03;
+original FBX files and the original ZIP are not distributed here.
+
+Rebuild from the original archives with Blender 5.3:
+blender -b --python-exit-code 1 -P assets/players/animation/gait_source/convert_gameplay.py -- SOCCER.zip UAL.zip

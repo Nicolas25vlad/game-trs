@@ -19,3 +19,22 @@ __pycache__/
 .claude/
 .vscode/
 .idea/
+
+# Godot remaster
+.godot/
+*.translation
+
+# Local menu music is user-supplied and must not be published.
+assets/audio/music/*
+!assets/audio/music/.gitkeep
+
+# superlite: dependency, build and cache folders
+.superlite/
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# superlite: dependency, build and cache folders
+.unlazy/
+.mcp/

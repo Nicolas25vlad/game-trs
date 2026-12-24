@@ -1,0 +1,3 @@
+units("mm")
+def portrait_ring(z, width, front, back) = (z, [(width * sin(2*pi*i/32), (back-front)/2 - (back+front)*cos(2*pi*i/32)/2) for i in range(32)])
+portrait_cranium = loft([portrait_ring(-112,8,71,-58), portrait_ring(-109,22,79,-42), portrait_ring(-101,37,84,-18), portrait_ring(-91,49,84,12), portrait_ring(-80,57,81,30), portrait_ring(-66,62,84,50), portrait_ring(-50,65,85,70), portrait_ring(-35,68,83,86), portrait_ring(-18,71,82,95), portrait_ring(0,71,80,99), portrait_ring(17,70,84,100), portrait_ring(31,71,83,99), portrait_ring(52,72,79,96), portrait_ring(72,69,72,90), portrait_ring(89,61,61,79), portrait_ring(102,51,46,65), portrait_ring(112,36,30,48), portrait_ring(118,19,11,30), portrait_ring(120,6,-4,17)])

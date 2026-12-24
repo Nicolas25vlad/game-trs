@@ -1,0 +1,39 @@
+TRS match audio — assets/audio/
+
+All of the following recordings were released on Freesound under CC0 1.0
+Universal. CC0 permits copying, modifying, performing and distributing the
+recordings, including in source form and commercially. These credits are
+provided for provenance; the recordists do not endorse this game.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+https://creativecommons.org/publicdomain/zero/1.0/legalcode.en
+
+stadium.ogg, goal.ogg, reaction.ogg
+  “Soccer game in Brazil, goals and crowd shouting” — felix.blume (Félix Blume)
+  Mineirão, Belo Horizonte, Brazil, 20 November 2021
+  https://freesound.org/people/felix.blume/sounds/611816/
+
+kick.wav
+  “Soccer Ball Kick” — bittermelonheart
+  https://freesound.org/people/bittermelonheart/sounds/555042/
+
+touch.wav, tackle.wav (ball contact)
+  “Soccer Ball Kick Dribble in Grass” — amsaenz03
+  https://freesound.org/people/amsaenz03/sounds/788268/
+
+whistle.wav, interval.wav
+  “metal whistle.wav” — strongbot
+  https://freesound.org/people/strongbot/sounds/568995/
+
+gloves.wav
+  “Ball Catching .wav” — TOMRORYPARSONS
+  https://freesound.org/people/TOMRORYPARSONS/sounds/425254/
+
+stride_l.wav, stride_r.wav, tackle.wav (grass)
+  “Running Footsteps on Grass” — sillygrizzlies
+  https://freesound.org/people/sillygrizzlies/sounds/635051/
+
+These are edits of the high-quality MP3 previews linked by Freesound.
+Excerpts were trimmed, filtered, resampled, faded and gain-adjusted for
+playback. The stadium bed is crossfaded for looping. The tackle combines
+grass and ball sounds; selected field sounds include short reflections.
